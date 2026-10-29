@@ -32,6 +32,19 @@ jobs:
           sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' android/app/src/main/AndroidManifest.xml
           sed -i 's#android:label="treino_ai"#android:label="Treino AI"#' android/app/src/main/AndroidManifest.xml
 
+      - name: Forcar compileSdk 36 em todos os plugins
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/compilesdk.gradle << 'GRADLE'
+          allprojects {
+              afterEvaluate { p ->
+                  if (p.hasProperty('android')) {
+                      p.android.compileSdkVersion(36)
+                  }
+              }
+          }
+          GRADLE
+
       - run: flutter pub get
 
       - run: flutter build apk --release
