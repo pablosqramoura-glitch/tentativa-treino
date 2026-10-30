@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_generative_ai/google_generative_ai.dart';
+import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -199,18 +200,40 @@ class Sugestao {
       );
 }
 
+/// Aviso amigável vindo da camada de IA (mostrado direto ao usuário).
+class IaAviso implements Exception {
+  final String mensagem;
+  IaAviso(this.mensagem);
+
+  @override
+  String toString() => mensagem;
+}
+
 const String kModeloPadrao = 'gemini-2.5-flash';
+const String kGroqModeloPadrao = 'qwen/qwen3.6-27b';
 
 class AppState extends ChangeNotifier {
   List<Treino> treinos = [];
   List<Sessao> historico = [];
-  String apiKey = '';
-  String modelo = kModeloPadrao;
+
+  /// 'groq' ou 'gemini'
+  String provedor = 'groq';
+
+  String apiKey = ''; // chave do Gemini
+  String modelo = kModeloPadrao; // modelo do Gemini
+  String groqKey = '';
+  String groqModelo = kGroqModeloPadrao;
+
+  String get chaveAtiva => provedor == 'groq' ? groqKey : apiKey;
+  String get nomeProvedor => provedor == 'groq' ? 'Groq' : 'Gemini';
 
   Future<void> carregar() async {
     final p = await SharedPreferences.getInstance();
+    provedor = p.getString('provedor') ?? 'groq';
     apiKey = p.getString('geminiKey') ?? '';
     modelo = p.getString('modelo') ?? kModeloPadrao;
+    groqKey = p.getString('groqKey') ?? '';
+    groqModelo = p.getString('groqModelo') ?? kGroqModeloPadrao;
     try {
       final t = p.getString('treinos_v2');
       if (t != null) {
@@ -239,12 +262,24 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> salvarConfig(String chave, String novoModelo) async {
+  Future<void> salvarConfig({
+    required String novoProvedor,
+    required String chaveGemini,
+    required String modeloGemini,
+    required String chaveGroq,
+    required String modeloGroq,
+  }) async {
     final p = await SharedPreferences.getInstance();
-    apiKey = chave;
-    modelo = novoModelo.isEmpty ? kModeloPadrao : novoModelo;
+    provedor = novoProvedor;
+    apiKey = chaveGemini;
+    modelo = modeloGemini.isEmpty ? kModeloPadrao : modeloGemini;
+    groqKey = chaveGroq;
+    groqModelo = modeloGroq.isEmpty ? kGroqModeloPadrao : modeloGroq;
+    await p.setString('provedor', provedor);
     await p.setString('geminiKey', apiKey);
     await p.setString('modelo', modelo);
+    await p.setString('groqKey', groqKey);
+    await p.setString('groqModelo', groqModelo);
     notifyListeners();
   }
 
@@ -282,15 +317,6 @@ class AppState extends ChangeNotifier {
 final AppState appState = AppState();
 
 class IaService {
-  static String _limpar(String t) =>
-      t.replaceAll('```json', '').replaceAll('```', '').trim();
-
-  static GenerativeModel _modelo() => GenerativeModel(
-        model: appState.modelo,
-        apiKey: appState.apiKey,
-        generationConfig: GenerationConfig(responseMimeType: 'application/json'),
-      );
-
   static const String _promptPlanilha = '''
 Analise o arquivo de treino fornecido (foto ou PDF de uma planilha de academia).
 Responda SOMENTE com um JSON (lista), sem texto extra, neste formato:
@@ -306,11 +332,127 @@ Regras: "descanso" em segundos (use 60 se não constar), "carga" em kg (use 0 se
 Se houver vários dias de treino (A, B, C...), devolva um item da lista para cada um.
 ''';
 
+  // ---------- utilitários ----------
+
+  /// Remove blocos de raciocínio, cercas de código e texto fora do JSON.
+  static String _extrairJson(String bruto) {
+    var t = bruto.replaceAll(RegExp(r'<think>[\s\S]*?</think>'), '');
+    t = t.replaceAll('```json', '').replaceAll('```', '').trim();
+    final ini = t.indexOf(RegExp(r'[\[{]'));
+    final fimA = t.lastIndexOf(']');
+    final fimB = t.lastIndexOf('}');
+    final fim = fimA > fimB ? fimA : fimB;
+    if (ini >= 0 && fim > ini) return t.substring(ini, fim + 1);
+    return t;
+  }
+
+  static bool _temporario(Object e) {
+    final s = e.toString().toLowerCase();
+    return s.contains('503') ||
+        s.contains('unavailable') ||
+        s.contains('high demand') ||
+        s.contains('overloaded') ||
+        s.contains('over capacity');
+  }
+
+  /// Tenta até 3 vezes quando o servidor da IA está sobrecarregado.
+  static Future<String> _comRetentativa(Future<String> Function() fn) async {
+    var tentativa = 0;
+    while (true) {
+      try {
+        return await fn();
+      } catch (e) {
+        tentativa++;
+        if (e is IaAviso || !_temporario(e) || tentativa >= 3) rethrow;
+        await Future.delayed(Duration(seconds: tentativa * 3));
+      }
+    }
+  }
+
+  // ---------- provedores ----------
+
+  static Future<String> _gerarGemini(
+      String prompt, Uint8List? bytes, String? mime) async {
+    final model = GenerativeModel(
+      model: appState.modelo,
+      apiKey: appState.apiKey,
+      generationConfig: GenerationConfig(responseMimeType: 'application/json'),
+    );
+    final partes = <Part>[TextPart(prompt)];
+    if (bytes != null && mime != null) {
+      partes.add(DataPart(mime, bytes));
+    }
+    final resp = await model.generateContent([Content.multi(partes)]);
+    return resp.text ?? '';
+  }
+
+  static Future<String> _gerarGroq(
+      String prompt, Uint8List? bytes, String? mime) async {
+    final conteudo = <Map<String, dynamic>>[
+      {'type': 'text', 'text': prompt},
+    ];
+    if (bytes != null && mime != null) {
+      if (mime == 'application/pdf') {
+        throw IaAviso(
+            'A Groq lê só imagens (foto, JPG ou PNG). Para PDF, tire um print da planilha ou troque para o Gemini nas configurações.');
+      }
+      final b64 = base64Encode(bytes);
+      if (b64.length > 4000000) {
+        throw IaAviso(
+            'Imagem grande demais para a Groq (limite de cerca de 4 MB). Tire a foto de novo ou use uma imagem menor.');
+      }
+      conteudo.add({
+        'type': 'image_url',
+        'image_url': {'url': 'data:$mime;base64,$b64'},
+      });
+    }
+
+    final resp = await http
+        .post(
+          Uri.parse('https://api.groq.com/openai/v1/chat/completions'),
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ${appState.groqKey}',
+          },
+          body: jsonEncode({
+            'model': appState.groqModelo,
+            'messages': [
+              {'role': 'user', 'content': conteudo},
+            ],
+            'temperature': 0.2,
+            'max_completion_tokens': 8192,
+          }),
+        )
+        .timeout(const Duration(seconds: 120));
+
+    final corpo = utf8.decode(resp.bodyBytes);
+    if (resp.statusCode != 200) {
+      throw Exception('Groq ${resp.statusCode}: $corpo');
+    }
+    final data = jsonDecode(corpo);
+    final msg = data['choices'][0]['message'];
+    return (msg['content'] ?? '').toString();
+  }
+
+  static Future<String> _gerar(String prompt,
+      {Uint8List? bytes, String? mime}) {
+    return _comRetentativa(() {
+      if (appState.provedor == 'groq') {
+        return _gerarGroq(prompt, bytes, mime);
+      }
+      return _gerarGemini(prompt, bytes, mime);
+    });
+  }
+
+  // ---------- funções do app ----------
+
   static Future<List<Treino>> lerPlanilha(Uint8List bytes, String mime) async {
-    final resp = await _modelo().generateContent([
-      Content.multi([TextPart(_promptPlanilha), DataPart(mime, bytes)]),
-    ]);
-    final decoded = jsonDecode(_limpar(resp.text ?? ''));
+    final bruto = await _gerar(_promptPlanilha, bytes: bytes, mime: mime);
+    final texto = _extrairJson(bruto);
+    if (texto.trim().isEmpty) {
+      throw IaAviso('A IA não devolveu resposta. Tente de novo.');
+    }
+    final decoded = jsonDecode(texto);
     List<dynamic> lista;
     if (decoded is List) {
       lista = decoded;
@@ -344,8 +486,11 @@ Responda SOMENTE com JSON (lista), um item por exercício que deve mudar:
 Escreva em português.
 ''';
 
-    final resp = await _modelo().generateContent([Content.text(prompt)]);
-    final decoded = jsonDecode(_limpar(resp.text ?? ''));
+    final texto = _extrairJson(await _gerar(prompt));
+    if (texto.trim().isEmpty) {
+      throw IaAviso('A IA não devolveu resposta. Tente de novo.');
+    }
+    final decoded = jsonDecode(texto);
     final lista = decoded is List ? decoded : [decoded];
     return lista
         .map<Sugestao>(
@@ -362,6 +507,10 @@ void aviso(BuildContext context, String texto) {
 }
 
 String mensagemErro(Object e) {
+  if (e is IaAviso) return e.mensagem;
+  if (e is TimeoutException) {
+    return 'A IA demorou demais para responder. Tente de novo.';
+  }
   if (e is FormatException) {
     return 'A IA devolveu um formato inesperado. Tente de novo com uma imagem mais nítida.';
   }
@@ -373,32 +522,49 @@ String mensagemErro(Object e) {
       baixo.contains('clientexception')) {
     return 'Sem conexão com a internet.';
   }
+  if (baixo.contains('503') ||
+      baixo.contains('unavailable') ||
+      baixo.contains('high demand') ||
+      baixo.contains('overloaded') ||
+      baixo.contains('over capacity')) {
+    return 'O servidor da IA está sobrecarregado. Tentei algumas vezes; espere alguns minutos e tente de novo.';
+  }
   if (baixo.contains('api key') ||
       baixo.contains('api_key') ||
+      baixo.contains('invalid_api_key') ||
       baixo.contains('permission_denied') ||
+      baixo.contains('401') ||
       baixo.contains('403')) {
-    return 'Chave do Gemini inválida ou sem permissão. Confira em Configurações.';
+    return 'Chave da IA inválida ou sem permissão. Confira em Configurações.';
+  }
+  if (baixo.contains('413') || baixo.contains('too large')) {
+    return 'Imagem grande demais. Tire a foto de novo ou use uma imagem menor.';
   }
   if (baixo.contains('quota') ||
       baixo.contains('429') ||
-      baixo.contains('resource_exhausted')) {
+      baixo.contains('resource_exhausted') ||
+      baixo.contains('rate limit')) {
     return 'Limite da API atingido. Tente de novo daqui a pouco.';
   }
-  if (baixo.contains('not found') || baixo.contains('404')) {
-    return 'Modelo não encontrado. Troque o nome do modelo em Configurações.';
+  if (baixo.contains('not found') ||
+      baixo.contains('404') ||
+      baixo.contains('does not exist') ||
+      baixo.contains('decommissioned') ||
+      baixo.contains('no longer available')) {
+    return 'Modelo indisponível. Troque o nome do modelo em Configurações.';
   }
   return 'Erro: $t';
 }
 
 Future<bool> garantirChave(BuildContext context) async {
-  if (appState.apiKey.isNotEmpty) return true;
+  if (appState.chaveAtiva.isNotEmpty) return true;
   final ir = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
       backgroundColor: kFundoCard,
-      title: const Text('Chave do Gemini necessária'),
-      content: const Text(
-          'Para usar a IA, cadastre sua chave gratuita do Gemini nas configurações.'),
+      title: Text('Chave da ${appState.nomeProvedor} necessária'),
+      content: Text(
+          'Para usar a IA, cadastre sua chave da ${appState.nomeProvedor} nas configurações.'),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context, false),
@@ -415,7 +581,7 @@ Future<bool> garantirChave(BuildContext context) async {
     await Navigator.push(
         context, MaterialPageRoute(builder: (_) => const ConfigScreen()));
   }
-  return appState.apiKey.isNotEmpty;
+  return appState.chaveAtiva.isNotEmpty;
 }
 
 Future<bool> confirmar(BuildContext context, String titulo, String texto) async {
@@ -482,33 +648,54 @@ class ConfigScreen extends StatefulWidget {
 }
 
 class _ConfigScreenState extends State<ConfigScreen> {
-  late final TextEditingController _chave;
-  late final TextEditingController _modelo;
+  late final TextEditingController _chaveGroq;
+  late final TextEditingController _modeloGroq;
+  late final TextEditingController _chaveGemini;
+  late final TextEditingController _modeloGemini;
+  late String _provedor;
   bool _ocultar = true;
 
   @override
   void initState() {
     super.initState();
-    _chave = TextEditingController(text: appState.apiKey);
-    _modelo = TextEditingController(text: appState.modelo);
+    _provedor = appState.provedor;
+    _chaveGroq = TextEditingController(text: appState.groqKey);
+    _modeloGroq = TextEditingController(text: appState.groqModelo);
+    _chaveGemini = TextEditingController(text: appState.apiKey);
+    _modeloGemini = TextEditingController(text: appState.modelo);
   }
 
   @override
   void dispose() {
-    _chave.dispose();
-    _modelo.dispose();
+    _chaveGroq.dispose();
+    _modeloGroq.dispose();
+    _chaveGemini.dispose();
+    _modeloGemini.dispose();
     super.dispose();
   }
 
   Future<void> _salvar() async {
-    await appState.salvarConfig(_chave.text.trim(), _modelo.text.trim());
-    if (mounted) aviso(context, 'Configurações salvas.');
+    await appState.salvarConfig(
+      novoProvedor: _provedor,
+      chaveGemini: _chaveGemini.text.trim(),
+      modeloGemini: _modeloGemini.text.trim(),
+      chaveGroq: _chaveGroq.text.trim(),
+      modeloGroq: _modeloGroq.text.trim(),
+    );
+    if (!mounted) return;
+    if (_provedor == 'groq' && _chaveGroq.text.trim().startsWith('xai-')) {
+      aviso(context,
+          'Salvo, mas essa chave parece ser do Grok (xAI), que é outro serviço. A Groq (groq.com) usa chaves que começam com gsk_.');
+    } else {
+      aviso(context, 'Configurações salvas.');
+    }
   }
 
   Future<void> _copiarBackup() async {
     await Clipboard.setData(ClipboardData(text: appState.exportar()));
     if (mounted) {
-      aviso(context, 'Backup copiado! Cole em um bloco de notas ou mande para você mesmo.');
+      aviso(context,
+          'Backup copiado! Cole em um bloco de notas ou mande para você mesmo.');
     }
   }
 
@@ -520,8 +707,8 @@ class _ConfigScreenState extends State<ConfigScreen> {
       linhas: 6,
     );
     if (texto == null || texto.isEmpty || !mounted) return;
-    final ok = await confirmar(
-        context, 'Restaurar backup', 'Isso substitui seus treinos e histórico atuais.');
+    final ok = await confirmar(context, 'Restaurar backup',
+        'Isso substitui seus treinos e histórico atuais.');
     if (!ok) return;
     try {
       await appState.importar(texto);
@@ -531,6 +718,14 @@ class _ConfigScreenState extends State<ConfigScreen> {
     }
   }
 
+  InputDecoration _campoChave(String rotulo) => InputDecoration(
+        labelText: rotulo,
+        suffixIcon: IconButton(
+          icon: Icon(_ocultar ? Icons.visibility : Icons.visibility_off),
+          onPressed: () => setState(() => _ocultar = !_ocultar),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -538,36 +733,64 @@ class _ConfigScreenState extends State<ConfigScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          const Text('IA (Gemini)',
+          const Text('IA',
               style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
                   color: Colors.cyanAccent)),
-          const SizedBox(height: 4),
-          const Text(
-            'Gere uma chave gratuita no Google AI Studio (aistudio.google.com) e cole abaixo.',
-            style: TextStyle(color: Colors.white54),
-          ),
           const SizedBox(height: 12),
-          TextField(
-            controller: _chave,
-            obscureText: _ocultar,
-            decoration: InputDecoration(
-              labelText: 'Chave da API',
-              suffixIcon: IconButton(
-                icon: Icon(_ocultar ? Icons.visibility : Icons.visibility_off),
-                onPressed: () => setState(() => _ocultar = !_ocultar),
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'groq', label: Text('Groq')),
+              ButtonSegment(value: 'gemini', label: Text('Gemini')),
+            ],
+            selected: {_provedor},
+            onSelectionChanged: (s) => setState(() => _provedor = s.first),
+          ),
+          const SizedBox(height: 16),
+          if (_provedor == 'groq') ...[
+            const Text(
+              'Chave gratuita em console.groq.com/keys (começa com gsk_). A Groq lê só imagens: foto ou JPG/PNG, não PDF.',
+              style: TextStyle(color: Colors.white54),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _chaveGroq,
+              obscureText: _ocultar,
+              decoration: _campoChave('Chave da Groq'),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _modeloGroq,
+              decoration: const InputDecoration(
+                labelText: 'Modelo (com suporte a imagem)',
+                helperText:
+                    'Se der erro de modelo, veja a lista atual em console.groq.com/docs/models.',
+                helperMaxLines: 2,
               ),
             ),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _modelo,
-            decoration: const InputDecoration(
-              labelText: 'Modelo',
-              helperText: 'Se o Google aposentar este modelo, troque o nome aqui.',
+          ] else ...[
+            const Text(
+              'Chave gratuita no Google AI Studio (aistudio.google.com). Lê foto e PDF.',
+              style: TextStyle(color: Colors.white54),
             ),
-          ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _chaveGemini,
+              obscureText: _ocultar,
+              decoration: _campoChave('Chave do Gemini'),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _modeloGemini,
+              decoration: const InputDecoration(
+                labelText: 'Modelo',
+                helperText:
+                    'Se o Google aposentar este modelo, troque o nome aqui.',
+                helperMaxLines: 2,
+              ),
+            ),
+          ],
           const SizedBox(height: 16),
           FilledButton(onPressed: _salvar, child: const Text('Salvar')),
           const SizedBox(height: 32),
@@ -1189,13 +1412,19 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<_Arquivo?> _escolher(String origem) async {
     if (origem == 'camera') {
       final foto = await ImagePicker()
-          .pickImage(source: ImageSource.camera, imageQuality: 85);
+          .pickImage(
+              source: ImageSource.camera,
+              imageQuality: 85,
+              maxWidth: 1800,
+              maxHeight: 1800);
       if (foto == null) return null;
       return _Arquivo(await foto.readAsBytes(), 'image/jpeg');
     }
     final r = await FilePicker.platform.pickFiles(
       type: FileType.custom,
-      allowedExtensions: ['pdf', 'jpg', 'jpeg', 'png', 'webp'],
+      allowedExtensions: appState.provedor == 'groq'
+          ? ['jpg', 'jpeg', 'png', 'webp']
+          : ['pdf', 'jpg', 'jpeg', 'png', 'webp'],
       withData: true,
     );
     if (r == null || r.files.isEmpty) return null;
@@ -1293,7 +1522,9 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           ListTile(
             leading: const Icon(Icons.picture_as_pdf, color: Colors.blueAccent),
-            title: const Text('Carregar PDF / imagem'),
+            title: Text(appState.provedor == 'groq'
+                ? 'Carregar imagem'
+                : 'Carregar PDF / imagem'),
             onTap: () {
               Navigator.pop(context);
               _importar('file');
