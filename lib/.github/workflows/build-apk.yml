@@ -31,10 +31,49 @@ jobs:
         run: |
           sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' android/app/src/main/AndroidManifest.xml
           sed -i 's#android:label="treino_ai"#android:label="Treino AI"#' android/app/src/main/AndroidManifest.xml
+          sed -i 's#<application#<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <uses-permission android:name="android.permission.VIBRATE"/>\n    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>\n    <application#' android/app/src/main/AndroidManifest.xml
+          sed -i 's#</application>#    <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" />\n    </application>#' android/app/src/main/AndroidManifest.xml
+
+      - name: Instalar Android SDK 36 e aceitar licencas
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Regras do R8 para as notificacoes nao quebrarem
+        run: |
+          cat > android/app/proguard-rules.pro << 'RULES'
+          -keep class com.dexterous.** { *; }
+          -keep class com.google.gson.** { *; }
+          -keepattributes Signature
+          -keepattributes *Annotation*
+          -keep class * extends com.google.gson.reflect.TypeToken
+          -keep class * implements com.google.gson.TypeAdapterFactory
+          -keep class * implements com.google.gson.JsonSerializer
+          -keep class * implements com.google.gson.JsonDeserializer
+          RULES
+
+      - name: Forcar compileSdk 36 em todos os plugins
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/compilesdk.gradle << 'GRADLE'
+          allprojects {
+              afterEvaluate { p ->
+                  if (p.hasProperty('android')) {
+                      p.android.compileSdkVersion(36)
+                      if (p.name == 'app') {
+                          p.android.compileOptions.coreLibraryDesugaringEnabled = true
+                          p.dependencies.add('coreLibraryDesugaring', 'com.android.tools:desugar_jdk_libs:2.1.4')
+                          p.android.buildTypes.getByName('release').proguardFiles(p.file('proguard-rules.pro'))
+                      }
+                  }
+              }
+          }
+          GRADLE
 
       - run: flutter pub get
 
-      - run: flutter build apk --release
+      - run: flutter build apk --release --no-shrink || flutter build apk --release
 
       - uses: actions/upload-artifact@v4
         with:
