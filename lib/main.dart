@@ -7,10 +7,13 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart' as fln;
 import 'package:google_generative_ai/google_generative_ai.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:timezone/data/latest_all.dart' as tzdata;
+import 'package:timezone/timezone.dart' as tz;
 
 String novoId() => DateTime.now().microsecondsSinceEpoch.toString();
 
@@ -218,6 +221,75 @@ class IaAviso implements Exception {
   String toString() => mensagem;
 }
 
+const List<String> kTiposPrograma = ['Musculação', 'Calistenia', 'Corrida', 'Outro'];
+
+String rotuloCarga(double carga, String tipo) =>
+    (carga == 0 && tipo != 'Musculação') ? 'Peso do corpo' : '${fmtCarga(carga)} kg';
+
+/// Um "treino" completo (ex.: ABCD, calistenia, corrida) com vários dias.
+class Programa {
+  String id;
+  String nome;
+  String tipo;
+  List<Treino> dias;
+
+  Programa({
+    required this.id,
+    required this.nome,
+    this.tipo = 'Musculação',
+    required this.dias,
+  });
+
+  factory Programa.fromJson(Map<String, dynamic> j) {
+    final dias = <Treino>[];
+    final l = j['dias'];
+    if (l is List) {
+      for (final d in l) {
+        dias.add(Treino.fromJson(Map<String, dynamic>.from(d as Map)));
+      }
+    }
+    return Programa(
+      id: j['id']?.toString() ?? novoId(),
+      nome: '${j['nome'] ?? 'Meu treino'}',
+      tipo: '${j['tipo'] ?? 'Musculação'}',
+      dias: dias,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'nome': nome,
+        'tipo': tipo,
+        'dias': dias.map((d) => d.toJson()).toList(),
+      };
+
+  /// Data do último dia treinado deste programa (ISO), se houver.
+  String? get ultimoTreinoEm {
+    String? melhor;
+    for (final d in dias) {
+      final u = d.ultimoTreino;
+      if (u != null && (melhor == null || u.compareTo(melhor) > 0)) melhor = u;
+    }
+    return melhor;
+  }
+
+  /// Sugestão do próximo dia: o seguinte ao último treinado (A -> B -> C -> D -> A).
+  Treino? proximoDia() {
+    if (dias.isEmpty) return null;
+    var idx = -1;
+    String? melhor;
+    for (var i = 0; i < dias.length; i++) {
+      final u = dias[i].ultimoTreino;
+      if (u != null && (melhor == null || u.compareTo(melhor) > 0)) {
+        melhor = u;
+        idx = i;
+      }
+    }
+    if (idx < 0) return dias.first;
+    return dias[(idx + 1) % dias.length];
+  }
+}
+
 /// Exercício da biblioteca: nome em português + nome em inglês (para achar a imagem).
 class ExBib {
   final String nome;
@@ -347,12 +419,36 @@ const Map<String, List<ExBib>> kBiblioteca = {
     ExBib('Rosca de Punho', 'Palms-Up Barbell Wrist Curl Over A Bench'),
     ExBib('Rosca Inversa', 'Reverse Barbell Curl'),
   ],
+  'Calistenia': [
+    ExBib('Flexão de Braço', 'Pushups'),
+    ExBib('Flexão Inclinada (mãos elevadas)', 'Incline Push-Up'),
+    ExBib('Flexão Declinada (pés elevados)', 'Decline Push-Up'),
+    ExBib('Flexão Diamante', 'Push-Ups - Close Triceps Position'),
+    ExBib('Barra Fixa', 'Pullups'),
+    ExBib('Barra Fixa Supinada', 'Chin-Up'),
+    ExBib('Remada Invertida', 'Inverted Row'),
+    ExBib('Paralelas (Dips)', 'Dips - Chest Version'),
+    ExBib('Mergulho no Banco', 'Bench Dips'),
+    ExBib('Agachamento Livre (peso do corpo)', 'Bodyweight Squat'),
+    ExBib('Agachamento com Salto', 'Freehand Jump Squat'),
+    ExBib('Afundo Caminhando (peso do corpo)', 'Bodyweight Walking Lunge'),
+    ExBib('Agachamento Pistol', 'Single Leg Squat'),
+    ExBib('Parada de Mão com Flexão', 'Handstand Push-Ups'),
+    ExBib('Elevação de Pernas na Barra', 'Hanging Leg Raise'),
+    ExBib('Prancha', 'Plank'),
+    ExBib('Mountain Climber', 'Mountain Climbers'),
+    ExBib('Burpee', 'Burpee'),
+    ExBib('Polichinelo', 'Jumping Jacks'),
+  ],
   'Cardio': [
     ExBib('Esteira', 'Running, Treadmill'),
     ExBib('Bicicleta Ergométrica', 'Bicycling, Stationary'),
     ExBib('Elíptico', 'Elliptical Trainer'),
     ExBib('Remo Ergômetro', 'Rowing, Stationary'),
     ExBib('Pular Corda', 'Rope Jumping'),
+    ExBib('Corrida Leve', 'Jogging, Treadmill'),
+    ExBib('Tiros (Corrida Intervalada)', 'Running, Treadmill'),
+    ExBib('Caminhada na Esteira', 'Walking, Treadmill'),
   ],
 };
 
@@ -371,7 +467,7 @@ const String kModeloPadrao = 'gemini-2.5-flash';
 const String kGroqModeloPadrao = 'qwen/qwen3.8-27b';
 
 class AppState extends ChangeNotifier {
-  List<Treino> treinos = [];
+  List<Programa> programas = [];
   List<Sessao> historico = [];
 
   /// 'groq' ou 'gemini'
@@ -385,6 +481,18 @@ class AppState extends ChangeNotifier {
   String get chaveAtiva => provedor == 'groq' ? groqKey : apiKey;
   String get nomeProvedor => provedor == 'groq' ? 'Groq' : 'Gemini';
 
+  /// Todos os dias de treino de todos os programas.
+  Iterable<Treino> get todosTreinos => programas.expand((p) => p.dias);
+
+  Programa? programaDe(Treino t) {
+    for (final p in programas) {
+      for (final d in p.dias) {
+        if (d.id == t.id) return p;
+      }
+    }
+    return null;
+  }
+
   Future<void> carregar() async {
     final p = await SharedPreferences.getInstance();
     provedor = p.getString('provedor') ?? 'groq';
@@ -397,11 +505,22 @@ class AppState extends ChangeNotifier {
         ? kGroqModeloPadrao
         : salvoGroq;
     try {
-      final t = p.getString('treinos_v2');
-      if (t != null) {
-        treinos = (jsonDecode(t) as List)
-            .map((e) => Treino.fromJson(Map<String, dynamic>.from(e as Map)))
+      final novo = p.getString('programas_v3');
+      if (novo != null) {
+        programas = (jsonDecode(novo) as List)
+            .map((e) => Programa.fromJson(Map<String, dynamic>.from(e as Map)))
             .toList();
+      } else {
+        // migração: lista antiga de dias vira um único treino
+        final antigo = p.getString('treinos_v2');
+        if (antigo != null) {
+          final dias = (jsonDecode(antigo) as List)
+              .map((e) => Treino.fromJson(Map<String, dynamic>.from(e as Map)))
+              .toList();
+          if (dias.isNotEmpty) {
+            programas = [Programa(id: novoId(), nome: 'Meu treino', dias: dias)];
+          }
+        }
       }
       final h = p.getString('historico_v2');
       if (h != null) {
@@ -418,7 +537,7 @@ class AppState extends ChangeNotifier {
   Future<void> salvar() async {
     final p = await SharedPreferences.getInstance();
     await p.setString(
-        'treinos_v2', jsonEncode(treinos.map((t) => t.toJson()).toList()));
+        'programas_v3', jsonEncode(programas.map((x) => x.toJson()).toList()));
     await p.setString(
         'historico_v2', jsonEncode(historico.map((s) => s.toJson()).toList()));
     notifyListeners();
@@ -457,20 +576,30 @@ class AppState extends ChangeNotifier {
   }
 
   String exportar() => jsonEncode({
-        'versao': 2,
-        'treinos': treinos.map((t) => t.toJson()).toList(),
+        'versao': 3,
+        'programas': programas.map((x) => x.toJson()).toList(),
         'historico': historico.map((s) => s.toJson()).toList(),
       });
 
   Future<void> importar(String texto) async {
     final m = jsonDecode(texto) as Map;
-    final novosTreinos = (m['treinos'] as List)
-        .map((e) => Treino.fromJson(Map<String, dynamic>.from(e as Map)))
-        .toList();
+    List<Programa> novos;
+    if (m['programas'] is List) {
+      novos = (m['programas'] as List)
+          .map((e) => Programa.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+    } else {
+      final dias = (m['treinos'] as List)
+          .map((e) => Treino.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+      novos = dias.isEmpty
+          ? []
+          : [Programa(id: novoId(), nome: 'Meu treino', dias: dias)];
+    }
     final novoHistorico = ((m['historico'] as List?) ?? [])
         .map((e) => Sessao.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
-    treinos = novosTreinos;
+    programas = novos;
     historico = novoHistorico;
     await salvar();
   }
@@ -956,9 +1085,10 @@ Se houver vários dias de treino (A, B, C...), devolva um item da lista para cad
     return _treinosDeJson(bruto);
   }
 
-  static String _listaBiblioteca() {
+  static String _listaBiblioteca({List<String>? grupos}) {
     final b = StringBuffer();
     kBiblioteca.forEach((grupo, itens) {
+      if (grupos != null && !grupos.contains(grupo)) return;
       final partes = <String>[];
       for (final e in itens) {
         partes.add('${e.nome} = ${e.en}');
@@ -973,34 +1103,67 @@ Se houver vários dias de treino (A, B, C...), devolva um item da lista para cad
     required String objetivo,
     required String nivel,
     required int dias,
+    required String modalidade,
     required String local,
     required int minutos,
     String observacoes = '',
   }) async {
     final obs = observacoes.trim().isEmpty ? 'nenhuma' : observacoes.trim();
+    final tipo = modalidade == 'Calistenia'
+        ? 'calistenia'
+        : (modalidade == 'Corrida' ? 'corrida' : 'musculacao');
+    String descTipo;
+    String regrasTipo;
+    List<String>? grupos;
+
+    if (tipo == 'calistenia') {
+      descTipo = 'Calistenia (exercícios com o peso do corpo, barra fixa e paralelas)';
+      regrasTipo = '''- Use apenas exercícios de calistenia (peso do corpo, barra fixa, paralelas); "carga" é sempre 0.
+- Inclua progressões adequadas ao nível (ex.: flexão inclinada, flexão, flexão declinada).
+- Em "repeticoes" pode usar repetições ("8-12") ou tempo ("30 s" na prancha).
+- Em "gruposMusculares" coloque os grupos trabalhados (ex.: Peito, Costas, Pernas).
+- Em geral 5 a 8 exercícios por treino, ajustando séries ao nível e à duração.''';
+    } else if (tipo == 'corrida') {
+      descTipo = 'Corrida';
+      grupos = ['Cardio'];
+      regrasTipo = '''- Cada item de "exercicios" é uma etapa da sessão: aquecimento, corrida leve, tiros, caminhada, desaquecimento.
+- "series" é quantas vezes a etapa se repete (1 para etapas contínuas) e "repeticoes" é a duração ou a distância (ex.: "30 min", "5 km", "400 m").
+- "descanso" é a pausa entre repetições em segundos (0 se for contínuo) e "carga" é sempre 0.
+- Use "nomeEn": "Running, Treadmill" para corridas e "Walking, Treadmill" para caminhadas.
+- "gruposMusculares" é sempre ["Cardio"]. Varie a intensidade ao longo da semana (leve, intervalado, longo).
+- Em geral 3 a 6 etapas por sessão.''';
+    } else {
+      descTipo = 'Musculação';
+      regrasTipo = '''- "carga" é sempre 0 (o aluno ajusta depois).
+- Ajuste o número de exercícios (em geral 5 a 8) e as séries à duração e ao nível.''';
+    }
+
     final prompt = '''
 Você é um personal trainer experiente. Monte um plano de treino com estas informações:
+- Tipo de treino: $descTipo
+- Modalidade: $modalidade
 - Objetivo: $objetivo
 - Nível: $nivel
-- Dias de treino por semana: $dias (gere exatamente $dias treinos: Treino A, B, C...)
+- Dias de treino por semana: $dias (gere exatamente $dias itens: Treino A, B, C...)
 - Local/equipamento: $local
 - Duração aproximada de cada treino: $minutos minutos
 - Observações do aluno: $obs
 
 Responda SOMENTE com JSON (lista), sem texto extra, neste formato:
 [{"dia": "Treino A - Peito e Tríceps", "gruposMusculares": ["Peito", "Tríceps"], "exercicios": [{"nome": "Supino Reto com Barra", "nomeEn": "Barbell Bench Press", "series": 4, "repeticoes": "8-12", "descanso": 90, "carga": 0}]}]
+O exemplo acima serve só para mostrar o formato; siga as regras do tipo de treino.
 
 Regras:
-- Nomes dos exercícios em português do Brasil, como usados nas academias.
+- Nomes dos exercícios em português do Brasil.
 - "nomeEn" é o nome do exercício em inglês (usado para buscar a imagem).
 - Prefira usar EXATAMENTE os exercícios da biblioteca abaixo (formato "nome = nomeEn") quando fizerem sentido; use outros só se necessário.
-- Ajuste o número de exercícios (em geral 5 a 8) e as séries à duração e ao nível.
-- "descanso" em segundos, "series" é número inteiro, "repeticoes" é texto e "carga" é sempre 0.
-- Distribua os grupos musculares de forma equilibrada na semana, com descanso entre treinos do mesmo grupo.
+- "descanso" em segundos, "series" é número inteiro e "repeticoes" é texto.
+$regrasTipo
+- Distribua o esforço de forma equilibrada na semana, com descanso entre treinos parecidos.
 - Respeite as observações do aluno (lesões, preferências).
 
 Biblioteca:
-${_listaBiblioteca()}
+${_listaBiblioteca(grupos: grupos)}
 ''';
     final bruto = await _gerar(prompt);
     return _treinosDeJson(bruto);
@@ -1179,6 +1342,78 @@ Future<String?> pedirTexto(
   return r;
 }
 
+class InfoPrograma {
+  final String nome;
+  final String tipo;
+  InfoPrograma(this.nome, this.tipo);
+}
+
+Future<InfoPrograma?> pedirInfoPrograma(
+  BuildContext context, {
+  String titulo = 'Novo treino',
+  String nome = '',
+  String tipo = 'Musculação',
+  bool cancelavel = true,
+}) {
+  final controller = TextEditingController(text: nome);
+  var tipoAtual = tipo;
+  return showDialog<InfoPrograma>(
+    context: context,
+    barrierDismissible: cancelavel,
+    builder: (context) => StatefulBuilder(
+      builder: (context, setLocal) => AlertDialog(
+        backgroundColor: kFundoCard,
+        title: Text(titulo),
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: controller,
+              autofocus: true,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: const InputDecoration(
+                labelText: 'Nome do treino',
+                hintText: 'Ex.: Hipertrofia ABCD',
+              ),
+            ),
+            const SizedBox(height: 16),
+            const Text('Tipo', style: TextStyle(color: Colors.white54)),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: kTiposPrograma
+                  .map<Widget>((x) => ChoiceChip(
+                        label: Text(x),
+                        selected: x == tipoAtual,
+                        onSelected: (_) => setLocal(() => tipoAtual = x),
+                      ))
+                  .toList(),
+            ),
+          ],
+        ),
+        actions: [
+          if (cancelavel)
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancelar', style: TextStyle(color: Colors.white54)),
+            ),
+          TextButton(
+            onPressed: () {
+              final n = controller.text.trim();
+              if (n.isEmpty) return;
+              Navigator.pop(context, InfoPrograma(n, tipoAtual));
+            },
+            child: const Text('Salvar'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 Widget bolinhaSerie(int i, bool feita, VoidCallback onTap, {double tamanho = 42}) {
   return GestureDetector(
     onTap: onTap,
@@ -1256,6 +1491,292 @@ class BarraDescanso extends StatelessWidget {
         border: Border(top: BorderSide(color: Colors.cyanAccent, width: 2)),
       ),
       child: comSafeArea ? SafeArea(top: false, child: conteudo) : conteudo,
+    );
+  }
+}
+
+/// Avisos de fim de descanso. A notificação também aparece (e vibra) no relógio
+/// pareado, porque o Wear OS espelha as notificações do celular.
+class Notificacoes {
+  Notificacoes._();
+
+  static final fln.FlutterLocalNotificationsPlugin _plugin =
+      fln.FlutterLocalNotificationsPlugin();
+  static bool _pronto = false;
+  static const int _idDescanso = 1001;
+  static const int _idTeste = 1002;
+
+  static fln.AndroidFlutterLocalNotificationsPlugin? get _android =>
+      _plugin.resolvePlatformSpecificImplementation<
+          fln.AndroidFlutterLocalNotificationsPlugin>();
+
+  static Future<void> iniciar() async {
+    if (_pronto) return;
+    try {
+      tzdata.initializeTimeZones();
+      const android = fln.AndroidInitializationSettings('@mipmap/ic_launcher');
+      await _plugin
+          .initialize(const fln.InitializationSettings(android: android));
+      _pronto = true;
+    } catch (_) {}
+  }
+
+  static fln.NotificationDetails _detalhes() => fln.NotificationDetails(
+        android: fln.AndroidNotificationDetails(
+          'descanso',
+          'Fim do descanso',
+          channelDescription:
+              'Avisa quando o descanso acaba (aparece também no relógio)',
+          importance: fln.Importance.max,
+          priority: fln.Priority.high,
+          enableVibration: true,
+          vibrationPattern: Int64List.fromList([0, 400, 200, 400]),
+        ),
+      );
+
+  static Future<bool> pedirPermissao() async {
+    await iniciar();
+    try {
+      return (await _android?.requestNotificationsPermission()) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> pedirAlarmeExato() async {
+    await iniciar();
+    try {
+      await _android?.requestExactAlarmsPermission();
+    } catch (_) {}
+  }
+
+  static Future<bool> _agendar(
+      int id, int segundos, String titulo, String corpo) async {
+    await iniciar();
+    if (!_pronto || segundos <= 0) return false;
+    try {
+      final quando =
+          tz.TZDateTime.now(tz.local).add(Duration(seconds: segundos));
+      var exato = false;
+      try {
+        exato = (await _android?.canScheduleExactNotifications()) ?? false;
+      } catch (_) {}
+      await _plugin.zonedSchedule(
+        id,
+        titulo,
+        corpo,
+        quando,
+        _detalhes(),
+        androidScheduleMode: exato
+            ? fln.AndroidScheduleMode.exactAllowWhileIdle
+            : fln.AndroidScheduleMode.inexactAllowWhileIdle,
+        uiLocalNotificationDateInterpretation:
+            fln.UILocalNotificationDateInterpretation.absoluteTime,
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> agendarFimDescanso(int segundos, String exercicio) =>
+      _agendar(_idDescanso, segundos, 'Descanso acabou!',
+          'Hora de voltar: $exercicio');
+
+  static Future<void> cancelarDescanso() async {
+    if (!_pronto) return;
+    try {
+      await _plugin.cancel(_idDescanso);
+    } catch (_) {}
+  }
+
+  static Future<bool> agendarTeste() => _agendar(_idTeste, 10, 'Treino AI',
+      'Teste: se o relógio vibrou, está tudo certo!');
+}
+
+class _Regiao {
+  final String grupo;
+  final Path path;
+  _Regiao(this.grupo, this.path);
+}
+
+/// Regiões tocáveis do corpo, em um espaço de 100 x 220 escalado para [s].
+List<_Regiao> _regioes(bool frente, Size s) {
+  final sx = s.width / 100;
+  final sy = s.height / 220;
+
+  Path rr(double x, double y, double w, double h, [double r = 6]) => Path()
+    ..addRRect(RRect.fromRectAndRadius(
+        Rect.fromLTWH(x * sx, y * sy, w * sx, h * sy), Radius.circular(r * sx)));
+
+  Path oval(double cx, double cy, double r) => Path()
+    ..addOval(Rect.fromCenter(
+        center: Offset(cx * sx, cy * sy), width: 2 * r * sx, height: 2 * r * sy));
+
+  final l = <_Regiao>[];
+  if (frente) {
+    l.add(_Regiao('Peito', rr(31, 40, 18, 20)));
+    l.add(_Regiao('Peito', rr(51, 40, 18, 20)));
+    l.add(_Regiao('Abdômen', rr(36, 62, 28, 38)));
+    l.add(_Regiao('Bíceps', rr(14, 52, 11, 30)));
+    l.add(_Regiao('Bíceps', rr(75, 52, 11, 30)));
+    l.add(_Regiao('Quadríceps', rr(30, 104, 18, 50)));
+    l.add(_Regiao('Quadríceps', rr(52, 104, 18, 50)));
+  } else {
+    l.add(_Regiao('Costas', rr(32, 40, 36, 24)));
+    l.add(_Regiao('Costas', rr(36, 66, 28, 16)));
+    l.add(_Regiao('Tríceps', rr(14, 52, 11, 30)));
+    l.add(_Regiao('Tríceps', rr(75, 52, 11, 30)));
+    l.add(_Regiao('Glúteos', rr(32, 85, 17, 19)));
+    l.add(_Regiao('Glúteos', rr(51, 85, 17, 19)));
+    l.add(_Regiao('Posterior de Coxa', rr(30, 107, 18, 47)));
+    l.add(_Regiao('Posterior de Coxa', rr(52, 107, 18, 47)));
+  }
+  l.add(_Regiao('Ombros', oval(27, 46, 9)));
+  l.add(_Regiao('Ombros', oval(73, 46, 9)));
+  l.add(_Regiao('Antebraço', rr(11, 84, 10, 32)));
+  l.add(_Regiao('Antebraço', rr(79, 84, 10, 32)));
+  l.add(_Regiao('Panturrilha', rr(31, 158, 15, 48)));
+  l.add(_Regiao('Panturrilha', rr(54, 158, 15, 48)));
+  return l;
+}
+
+class _CorpoPainter extends CustomPainter {
+  final List<_Regiao> regioes;
+  final Set<String> selecionados;
+
+  _CorpoPainter(this.regioes, this.selecionados);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final sx = size.width / 100;
+    final sy = size.height / 220;
+    final base = Paint()..color = const Color(0xFF202020);
+
+    RRect caixa(double x, double y, double w, double h, double r) =>
+        RRect.fromRectAndRadius(
+            Rect.fromLTWH(x * sx, y * sy, w * sx, h * sy), Radius.circular(r * sx));
+
+    canvas.drawOval(
+        Rect.fromCenter(
+            center: Offset(50 * sx, 18 * sy), width: 24 * sx, height: 26 * sy),
+        base);
+    canvas.drawRRect(caixa(45, 30, 10, 10, 3), base);
+    canvas.drawRRect(caixa(26, 38, 48, 70, 10), base);
+    canvas.drawRRect(caixa(10, 48, 16, 72, 6), base);
+    canvas.drawRRect(caixa(74, 48, 16, 72, 6), base);
+    canvas.drawRRect(caixa(28, 100, 22, 110, 8), base);
+    canvas.drawRRect(caixa(50, 100, 22, 110, 8), base);
+
+    for (final r in regioes) {
+      final ativo = selecionados.contains(r.grupo);
+      canvas.drawPath(
+          r.path, Paint()..color = ativo ? Colors.cyanAccent : const Color(0xFF4A4A4A));
+      canvas.drawPath(
+        r.path,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2
+          ..color = ativo ? Colors.white : const Color(0xFF1A1A1A),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _CorpoPainter oldDelegate) => true;
+}
+
+/// Corpo (frente e costas) em que se toca na parte desejada.
+class CorpoInterativo extends StatelessWidget {
+  final Set<String> selecionados;
+  final void Function(String grupo) aoTocar;
+
+  const CorpoInterativo({
+    super.key,
+    required this.selecionados,
+    required this.aoTocar,
+  });
+
+  Widget _figura(String titulo, bool frente) {
+    return Column(
+      children: [
+        Text(titulo, style: const TextStyle(color: Colors.white54)),
+        const SizedBox(height: 4),
+        SizedBox(
+          width: 130,
+          height: 286,
+          child: LayoutBuilder(
+            builder: (context, c) {
+              final tamanho = Size(c.maxWidth, c.maxHeight);
+              final regioes = _regioes(frente, tamanho);
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapUp: (d) {
+                  for (final r in regioes.reversed) {
+                    if (r.path.contains(d.localPosition)) {
+                      aoTocar(r.grupo);
+                      return;
+                    }
+                  }
+                },
+                child: CustomPaint(
+                  size: tamanho,
+                  painter: _CorpoPainter(regioes, selecionados),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+      children: [
+        _figura('Frente', true),
+        _figura('Costas', false),
+      ],
+    );
+  }
+}
+
+/// Corpo interativo + chips com o nome de cada grupo (os dois fazem a mesma seleção).
+class SeletorCorpo extends StatelessWidget {
+  final Set<String> selecionados;
+  final void Function(String grupo) aoTocar;
+
+  const SeletorCorpo({
+    super.key,
+    required this.selecionados,
+    required this.aoTocar,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        CorpoInterativo(selecionados: selecionados, aoTocar: aoTocar),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          alignment: WrapAlignment.center,
+          children: kBiblioteca.keys.map<Widget>((g) {
+            final ativo = selecionados.contains(g);
+            return FilterChip(
+              label: Text(g),
+              selected: ativo,
+              onSelected: (_) => aoTocar(g),
+              selectedColor: Colors.cyanAccent,
+              checkmarkColor: Colors.black,
+              labelStyle: TextStyle(color: ativo ? Colors.black : Colors.white),
+            );
+          }).toList(),
+        ),
+      ],
     );
   }
 }
@@ -1414,6 +1935,51 @@ class _ConfigScreenState extends State<ConfigScreen> {
           const SizedBox(height: 16),
           FilledButton(onPressed: _salvar, child: const Text('Salvar')),
           const SizedBox(height: 32),
+          const Text('Relógio (Galaxy Watch)',
+              style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.cyanAccent)),
+          const SizedBox(height: 4),
+          const Text(
+            'Quando o descanso acaba, o app envia uma notificação que aparece no relógio e o faz vibrar. Em Ajustes do Android, deixe a bateria do Treino AI como "Sem restrições" para o aviso não atrasar, e no app do relógio (Galaxy Wearable) deixe as notificações do Treino AI ligadas.',
+            style: TextStyle(color: Colors.white54),
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: () async {
+              final ok = await Notificacoes.pedirPermissao();
+              if (!mounted) return;
+              aviso(
+                  context,
+                  ok
+                      ? 'Notificações permitidas.'
+                      : 'Permissão não concedida. Ative as notificações do app nos ajustes do Android.');
+            },
+            icon: const Icon(Icons.notifications_active),
+            label: const Text('Permitir notificações'),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: () => Notificacoes.pedirAlarmeExato(),
+            icon: const Icon(Icons.alarm),
+            label: const Text('Permitir alarmes exatos (aviso no segundo certo)'),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: () async {
+              final ok = await Notificacoes.agendarTeste();
+              if (!mounted) return;
+              aviso(
+                  context,
+                  ok
+                      ? 'Teste agendado: bloqueie o celular e aguarde 10 segundos.'
+                      : 'Não consegui agendar o aviso. Confira a permissão de notificações.');
+            },
+            icon: const Icon(Icons.watch),
+            label: const Text('Testar aviso no relógio (10 s)'),
+          ),
+          const SizedBox(height: 32),
           const Text('Backup',
               style: TextStyle(
                   fontSize: 18,
@@ -1512,6 +2078,7 @@ class BibliotecaScreen extends StatefulWidget {
 class _BibliotecaScreenState extends State<BibliotecaScreen> {
   final TextEditingController _busca = TextEditingController();
   String _filtro = '';
+  String? _grupo;
 
   @override
   void dispose() {
@@ -1525,28 +2092,41 @@ class _BibliotecaScreenState extends State<BibliotecaScreen> {
     final itens = <Widget>[];
 
     if (q.isEmpty) {
-      itens.add(const Padding(
-        padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
-        child: Text(
-          'Escolha um grupo muscular ou busque pelo nome. Não achou? Digite o nome na busca e use-o como exercício próprio.',
-          style: TextStyle(color: Colors.white54),
+      final g = _grupo;
+      itens.add(Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+        child: SeletorCorpo(
+          selecionados: g == null ? <String>{} : {g},
+          aoTocar: (x) => setState(() => _grupo = (_grupo == x) ? null : x),
         ),
       ));
-      kBiblioteca.forEach((grupo, lista) {
-        itens.add(ExpansionTile(
-          title: Text(grupo, style: const TextStyle(fontWeight: FontWeight.bold)),
-          subtitle: Text('${lista.length} exercícios',
-              style: const TextStyle(color: Colors.white38)),
-          children: lista
-              .map<Widget>((e) => ListTile(
-                    title: Text(e.nome),
-                    subtitle: Text(e.en,
-                        style: const TextStyle(color: Colors.white38, fontSize: 12)),
-                    onTap: () => Navigator.pop(context, e),
-                  ))
-              .toList(),
+      if (g == null) {
+        itens.add(const Padding(
+          padding: EdgeInsets.all(16),
+          child: Text(
+            'Toque em uma parte do corpo (ou no nome do grupo) para ver os exercícios. Não achou? Digite o nome na busca e use-o como exercício próprio.',
+            style: TextStyle(color: Colors.white54),
+            textAlign: TextAlign.center,
+          ),
         ));
-      });
+      } else {
+        itens.add(Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+          child: Text('Exercícios de $g',
+              style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.cyanAccent)),
+        ));
+        for (final e in kBiblioteca[g] ?? const <ExBib>[]) {
+          itens.add(ListTile(
+            title: Text(e.nome),
+            subtitle: Text(e.en,
+                style: const TextStyle(color: Colors.white38, fontSize: 12)),
+            onTap: () => Navigator.pop(context, e),
+          ));
+        }
+      }
     } else {
       final texto = _filtro.trim();
       itens.add(ListTile(
@@ -1584,6 +2164,83 @@ class _BibliotecaScreenState extends State<BibliotecaScreen> {
   }
 }
 
+Future<List<String>?> escolherGrupos(
+  BuildContext context, {
+  List<String> inicial = const [],
+  String titulo = 'Grupos musculares',
+}) {
+  return Navigator.push<List<String>>(
+    context,
+    MaterialPageRoute(
+        builder: (_) => GruposScreen(inicial: inicial, titulo: titulo)),
+  );
+}
+
+class GruposScreen extends StatefulWidget {
+  final List<String> inicial;
+  final String titulo;
+
+  const GruposScreen({super.key, required this.inicial, required this.titulo});
+
+  @override
+  State<GruposScreen> createState() => _GruposScreenState();
+}
+
+class _GruposScreenState extends State<GruposScreen> {
+  late final Set<String> _sel;
+
+  @override
+  void initState() {
+    super.initState();
+    _sel = {...widget.inicial};
+  }
+
+  void _alternar(String g) {
+    setState(() {
+      if (_sel.contains(g)) {
+        _sel.remove(g);
+      } else {
+        _sel.add(g);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.titulo)),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text(
+            'Toque no corpo ou no nome para escolher o que vai treinar. Pode marcar mais de um.',
+            style: TextStyle(color: Colors.white54),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 12),
+          SeletorCorpo(selecionados: _sel, aoTocar: _alternar),
+        ],
+      ),
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: FilledButton(
+            onPressed: () {
+              final ordenados =
+                  kBiblioteca.keys.where((g) => _sel.contains(g)).toList();
+              Navigator.pop(context, ordenados);
+            },
+            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+            child: Text(_sel.isEmpty
+                ? 'Continuar sem grupos'
+                : 'Confirmar (${_sel.length})'),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class TreinoScreen extends StatefulWidget {
   final String treinoId;
   const TreinoScreen({super.key, required this.treinoId});
@@ -1601,7 +2258,7 @@ class _TreinoScreenState extends State<TreinoScreen> {
   bool _carregando = false;
 
   Treino? get _treino {
-    for (final t in appState.treinos) {
+    for (final t in appState.todosTreinos) {
       if (t.id == widget.treinoId) return t;
     }
     return null;
@@ -1610,6 +2267,7 @@ class _TreinoScreenState extends State<TreinoScreen> {
   @override
   void dispose() {
     _timer?.cancel();
+    Notificacoes.cancelarDescanso();
     super.dispose();
   }
 
@@ -1629,6 +2287,7 @@ class _TreinoScreenState extends State<TreinoScreen> {
       _restante = segundos;
       _nomeDescanso = nome;
     });
+    Notificacoes.agendarFimDescanso(segundos, nome);
     _timer = Timer.periodic(const Duration(seconds: 1), (t) {
       if (!mounted) {
         t.cancel();
@@ -1646,6 +2305,7 @@ class _TreinoScreenState extends State<TreinoScreen> {
 
   void _fecharDescanso() {
     _timer?.cancel();
+    Notificacoes.cancelarDescanso();
     if (!mounted) return;
     setState(() {
       _total = 0;
@@ -1913,6 +2573,7 @@ class _TreinoScreenState extends State<TreinoScreen> {
   Widget _cartaoExercicio(Treino t, Exercicio ex) {
     final feitas = _feitas[ex] ?? 0;
     final ultima = appState.ultimaCarga(ex.nome);
+    final tipo = appState.programaDe(t)?.tipo ?? 'Musculação';
     return Card(
       color: Theme.of(context).colorScheme.surface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -1943,12 +2604,13 @@ class _TreinoScreenState extends State<TreinoScreen> {
                         style: const TextStyle(color: Colors.white54),
                       ),
                       const SizedBox(height: 6),
-                      ActionChip(
-                        avatar: const Icon(Icons.fitness_center, size: 16),
-                        label: Text('${fmtCarga(ex.carga)} kg'),
-                        onPressed: () => _editarCarga(ex),
-                      ),
-                      if (ultima != null && ultima != ex.carga)
+                      if (tipo != 'Corrida')
+                  ActionChip(
+                    avatar: const Icon(Icons.fitness_center, size: 16),
+                    label: Text(rotuloCarga(ex.carga, tipo)),
+                    onPressed: () => _editarCarga(ex),
+                  ),
+                      if (tipo != 'Corrida' && ultima != null && ultima != ex.carga)
                         Text(
                           'última vez: ${fmtCarga(ultima)} kg',
                           style: const TextStyle(color: Colors.white38, fontSize: 12),
@@ -2088,7 +2750,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
   String _nomeDescanso = '';
 
   Treino? get _treino {
-    for (final t in appState.treinos) {
+    for (final t in appState.todosTreinos) {
       if (t.id == widget.treinoId) return t;
     }
     return null;
@@ -2097,6 +2759,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
   @override
   void dispose() {
     _timer?.cancel();
+    Notificacoes.cancelarDescanso();
     super.dispose();
   }
 
@@ -2116,6 +2779,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
       _restante = segundos;
       _nomeDescanso = nome;
     });
+    Notificacoes.agendarFimDescanso(segundos, nome);
     _timer = Timer.periodic(const Duration(seconds: 1), (t) {
       if (!mounted) {
         t.cancel();
@@ -2133,6 +2797,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
 
   void _fecharDescanso() {
     _timer?.cancel();
+    Notificacoes.cancelarDescanso();
     if (!mounted) return;
     setState(() {
       _total = 0;
@@ -2154,6 +2819,30 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
     } else {
       setState(() => _feitas[ex] = i + 1);
       _iniciarDescanso(ex.descanso, ex.nome);
+    }
+  }
+
+  /// Conclui a série atual e inicia o descanso (sem descanso após a última série do treino).
+  void _proximaSerie(Exercicio ex, bool ultimoExercicio) {
+    final atual = _feitas[ex] ?? 0;
+    if (atual >= ex.series) return;
+    setState(() => _feitas[ex] = atual + 1);
+    final fimDoTreino = ultimoExercicio && atual + 1 >= ex.series;
+    if (fimDoTreino) {
+      _fecharDescanso();
+    } else {
+      _iniciarDescanso(ex.descanso, ex.nome);
+    }
+  }
+
+  /// Desfaz a última série; se não há séries feitas, volta ao exercício anterior.
+  void _serieAnterior(Exercicio ex) {
+    final atual = _feitas[ex] ?? 0;
+    if (atual > 0) {
+      _fecharDescanso();
+      setState(() => _feitas[ex] = atual - 1);
+    } else if (_i > 0) {
+      _ir(_i - 1);
     }
   }
 
@@ -2267,6 +2956,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
     final ultimo = _i == totalEx - 1;
     final concluido = feitas >= ex.series;
     final ultima = appState.ultimaCarga(ex.nome);
+    final tipo = appState.programaDe(t)?.tipo ?? 'Musculação';
 
     return Scaffold(
       appBar: AppBar(
@@ -2284,8 +2974,27 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Exercício ${_i + 1} de $totalEx',
-                style: const TextStyle(color: Colors.white54)),
+            Row(
+              children: [
+                IconButton(
+                  icon: const Icon(Icons.chevron_left),
+                  tooltip: 'Exercício anterior',
+                  onPressed: _i > 0 ? () => _ir(_i - 1) : null,
+                ),
+                Expanded(
+                  child: Text(
+                    'Exercício ${_i + 1} de $totalEx',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Colors.white54),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.chevron_right),
+                  tooltip: 'Próximo exercício',
+                  onPressed: !ultimo ? () => _ir(_i + 1) : null,
+                ),
+              ],
+            ),
             const SizedBox(height: 6),
             LinearProgressIndicator(value: (_i + 1) / totalEx),
             const SizedBox(height: 16),
@@ -2309,12 +3018,13 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
             const SizedBox(height: 12),
             Row(
               children: [
-                ActionChip(
-                  avatar: const Icon(Icons.fitness_center, size: 16),
-                  label: Text('${fmtCarga(ex.carga)} kg'),
-                  onPressed: () => _editarCarga(ex),
-                ),
-                if (ultima != null && ultima != ex.carga)
+                if (tipo != 'Corrida')
+                  ActionChip(
+                    avatar: const Icon(Icons.fitness_center, size: 16),
+                    label: Text(rotuloCarga(ex.carga, tipo)),
+                    onPressed: () => _editarCarga(ex),
+                  ),
+                if (tipo != 'Corrida' && ultima != null && ultima != ex.carga)
                   Padding(
                     padding: const EdgeInsets.only(left: 10),
                     child: Text(
@@ -2337,8 +3047,8 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
             const SizedBox(height: 12),
             Text(
               concluido
-                  ? 'Exercício concluído! Toque em "Próximo" quando quiser.'
-                  : 'Marque cada série concluída para iniciar o descanso.',
+                  ? 'Exercício concluído! Toque em "${ultimo ? 'Finalizar' : 'Próximo exercício'}" para continuar.'
+                  : 'Série ${feitas + 1} de ${ex.series}: ao terminar, toque em "Próxima série" para iniciar o descanso.',
               style: TextStyle(
                   color: concluido ? Colors.cyanAccent : Colors.white38),
             ),
@@ -2366,17 +3076,23 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
                 children: [
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: _i > 0 ? () => _ir(_i - 1) : null,
-                      icon: const Icon(Icons.skip_previous),
-                      label: const Text('Anterior'),
+                      onPressed: (feitas > 0 || _i > 0) ? () => _serieAnterior(ex) : null,
+                      icon: Icon(feitas > 0 ? Icons.undo : Icons.skip_previous),
+                      label: Text(feitas > 0 ? 'Série anterior' : 'Ex. anterior'),
                     ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: FilledButton.icon(
-                      onPressed: ultimo ? () => _finalizar(t) : () => _ir(_i + 1),
-                      icon: Icon(ultimo ? Icons.flag : Icons.skip_next),
-                      label: Text(ultimo ? 'Finalizar' : 'Próximo'),
+                      onPressed: !concluido
+                          ? () => _proximaSerie(ex, ultimo)
+                          : (ultimo ? () => _finalizar(t) : () => _ir(_i + 1)),
+                      icon: Icon(!concluido
+                          ? Icons.check
+                          : (ultimo ? Icons.flag : Icons.skip_next)),
+                      label: Text(!concluido
+                          ? 'Próxima série'
+                          : (ultimo ? 'Finalizar' : 'Próximo exercício')),
                     ),
                   ),
                 ],
@@ -2385,6 +3101,256 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class ProgramaScreen extends StatefulWidget {
+  final String programaId;
+  const ProgramaScreen({super.key, required this.programaId});
+
+  @override
+  State<ProgramaScreen> createState() => _ProgramaScreenState();
+}
+
+class _ProgramaScreenState extends State<ProgramaScreen> {
+  Programa? get _programa {
+    for (final p in appState.programas) {
+      if (p.id == widget.programaId) return p;
+    }
+    return null;
+  }
+
+  Future<void> _editarPrograma(Programa p) async {
+    final info = await pedirInfoPrograma(context,
+        titulo: 'Editar treino', nome: p.nome, tipo: p.tipo);
+    if (info == null) return;
+    p.nome = info.nome;
+    p.tipo = info.tipo;
+    await appState.salvar();
+  }
+
+  Future<void> _excluirPrograma(Programa p) async {
+    final ok = await confirmar(context, 'Excluir treino',
+        'Excluir "${p.nome}" e todos os seus dias? O histórico é mantido.');
+    if (!ok) return;
+    appState.programas.removeWhere((x) => x.id == p.id);
+    await appState.salvar();
+    if (mounted) Navigator.pop(context);
+  }
+
+  Future<void> _novoDia(Programa p) async {
+    final letra = p.dias.length < 26
+        ? String.fromCharCode(65 + p.dias.length)
+        : '${p.dias.length + 1}';
+    final nome = await pedirTexto(
+      context,
+      titulo: 'Nome do dia',
+      inicial: 'Treino $letra',
+      dica: 'Ex.: Treino $letra - Peito e Tríceps',
+    );
+    if (nome == null || nome.isEmpty || !mounted) return;
+    var grupos = <String>[];
+    if (p.tipo != 'Corrida') {
+      final g = await escolherGrupos(context, titulo: 'O que vai treinar?');
+      if (g == null || !mounted) return;
+      grupos = g;
+    }
+    final t = Treino(id: novoId(), dia: nome, grupos: grupos, exercicios: []);
+    p.dias.add(t);
+    await appState.salvar();
+    if (!mounted) return;
+    Navigator.push(context,
+        MaterialPageRoute(builder: (_) => TreinoScreen(treinoId: t.id)));
+  }
+
+  Future<void> _renomearDia(Treino t) async {
+    final nome = await pedirTexto(context, titulo: 'Renomear dia', inicial: t.dia);
+    if (nome == null || nome.isEmpty) return;
+    t.dia = nome;
+    await appState.salvar();
+  }
+
+  Future<void> _editarGrupos(Treino t) async {
+    final g = await escolherGrupos(context,
+        titulo: 'Grupos de ${t.dia}', inicial: t.grupos);
+    if (g == null) return;
+    t.grupos = g;
+    await appState.salvar();
+  }
+
+  Future<void> _excluirDia(Programa p, Treino t) async {
+    final ok = await confirmar(
+        context, 'Excluir dia', 'Excluir "${t.dia}"? O histórico é mantido.');
+    if (!ok) return;
+    p.dias.removeWhere((x) => x.id == t.id);
+    await appState.salvar();
+  }
+
+  void _iniciar(Treino t) {
+    if (t.exercicios.isEmpty) {
+      aviso(context, 'Adicione exercícios a este dia primeiro.');
+      return;
+    }
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => ModoTreinoScreen(treinoId: t.id)),
+    );
+  }
+
+  Widget _cartaoDia(Programa p, Treino t, bool proximo) {
+    var resumo = '${t.exercicios.length} exercícios';
+    if (t.ultimoTreino != null) {
+      resumo = '$resumo • último: ${fmtData(t.ultimoTreino)}';
+    }
+    return Card(
+      color: Theme.of(context).colorScheme.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      margin: const EdgeInsets.only(bottom: 12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => TreinoScreen(treinoId: t.id)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      t.dia,
+                      style: const TextStyle(
+                          fontSize: 20, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  if (proximo)
+                    const Padding(
+                      padding: EdgeInsets.only(right: 4),
+                      child: Chip(
+                        label: Text('PRÓXIMO',
+                            style: TextStyle(
+                                color: Colors.black,
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold)),
+                        backgroundColor: Colors.blueAccent,
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                  IconButton(
+                    icon: const Icon(Icons.play_circle_fill,
+                        color: Colors.cyanAccent, size: 30),
+                    tooltip: 'Iniciar treino',
+                    onPressed: () => _iniciar(t),
+                  ),
+                  PopupMenuButton<String>(
+                    onSelected: (v) {
+                      if (v == 'renomear') {
+                        _renomearDia(t);
+                      } else if (v == 'grupos') {
+                        _editarGrupos(t);
+                      } else {
+                        _excluirDia(p, t);
+                      }
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: 'renomear', child: Text('Renomear')),
+                      PopupMenuItem(
+                          value: 'grupos', child: Text('Editar grupos musculares')),
+                      PopupMenuItem(value: 'excluir', child: Text('Excluir')),
+                    ],
+                  ),
+                ],
+              ),
+              if (t.grupos.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 8,
+                  children: t.grupos
+                      .map<Widget>((g) => Chip(
+                            label: Text(
+                              g,
+                              style: const TextStyle(
+                                  color: Colors.black, fontWeight: FontWeight.bold),
+                            ),
+                            backgroundColor: Colors.cyanAccent,
+                            visualDensity: VisualDensity.compact,
+                          ))
+                      .toList(),
+                ),
+              ],
+              const SizedBox(height: 8),
+              Text(resumo, style: const TextStyle(color: Colors.white54)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: appState,
+      builder: (context, _) {
+        final p = _programa;
+        if (p == null) {
+          return Scaffold(
+            appBar: AppBar(),
+            body: const Center(child: Text('Treino não encontrado.')),
+          );
+        }
+        final prox = p.proximoDia();
+        return Scaffold(
+          appBar: AppBar(
+            title: Text(p.nome),
+            actions: [
+              PopupMenuButton<String>(
+                onSelected: (v) {
+                  if (v == 'editar') {
+                    _editarPrograma(p);
+                  } else {
+                    _excluirPrograma(p);
+                  }
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'editar', child: Text('Editar nome e tipo')),
+                  PopupMenuItem(value: 'excluir', child: Text('Excluir treino')),
+                ],
+              ),
+            ],
+          ),
+          body: p.dias.isEmpty
+              ? const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text(
+                      'Este treino ainda não tem dias.\nToque em "Adicionar dia" para criar o primeiro (ex.: Treino A).',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                )
+              : ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
+                  children: p.dias
+                      .map<Widget>((t) => _cartaoDia(
+                          p, t, p.dias.length > 1 && prox != null && prox.id == t.id))
+                      .toList(),
+                ),
+          floatingActionButton: FloatingActionButton.extended(
+            backgroundColor: Colors.cyanAccent,
+            icon: const Icon(Icons.add, color: Colors.black),
+            label: const Text(
+              'Adicionar dia',
+              style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
+            ),
+            onPressed: () => _novoDia(p),
+          ),
+        );
+      },
     );
   }
 }
@@ -2405,6 +3371,12 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   bool _carregando = false;
 
+  @override
+  void initState() {
+    super.initState();
+    Notificacoes.pedirPermissao();
+  }
+
   String _mimePorExtensao(String? ext) {
     switch ((ext ?? '').toLowerCase()) {
       case 'pdf':
@@ -2420,12 +3392,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<_Arquivo?> _escolher(String origem) async {
     if (origem == 'camera') {
-      final foto = await ImagePicker()
-          .pickImage(
-              source: ImageSource.camera,
-              imageQuality: 85,
-              maxWidth: 1800,
-              maxHeight: 1800);
+      final foto = await ImagePicker().pickImage(
+          source: ImageSource.camera,
+          imageQuality: 85,
+          maxWidth: 1800,
+          maxHeight: 1800);
       if (foto == null) return null;
       return _Arquivo(await foto.readAsBytes(), 'image/jpeg');
     }
@@ -2458,72 +3429,74 @@ class _HomeScreenState extends State<HomeScreen> {
     if (arq == null || !mounted) return;
 
     setState(() => _carregando = true);
+    List<Treino> dias = [];
+    var falhou = false;
     try {
-      final novos = await IaService.lerPlanilha(arq.bytes, arq.mime);
-      if (novos.isEmpty) {
-        if (mounted) aviso(context, 'Não encontrei treinos nesse arquivo.');
-      } else {
-        appState.treinos.addAll(novos);
-        await appState.salvar();
-        if (mounted) aviso(context, '${novos.length} treino(s) adicionado(s)!');
-      }
+      dias = await IaService.lerPlanilha(arq.bytes, arq.mime);
     } catch (e) {
+      falhou = true;
       if (mounted) aviso(context, mensagemErro(e));
     } finally {
       if (mounted) setState(() => _carregando = false);
     }
+    if (falhou || !mounted) return;
+    if (dias.isEmpty) {
+      aviso(context, 'Não encontrei treinos nesse arquivo.');
+      return;
+    }
+
+    final info = await pedirInfoPrograma(
+      context,
+      titulo: 'Como quer chamar este treino?',
+      nome: 'Meu treino',
+      cancelavel: false,
+    );
+    final nome = (info != null && info.nome.isNotEmpty) ? info.nome : 'Meu treino';
+    final tipo = info?.tipo ?? 'Musculação';
+    final programa = Programa(id: novoId(), nome: nome, tipo: tipo, dias: dias);
+    appState.programas.add(programa);
+    await appState.salvar();
+    if (!mounted) return;
+    aviso(context, 'Treino "$nome" adicionado com ${dias.length} dia(s)!');
   }
 
   Future<void> _criarManual() async {
-    final nome = await pedirTexto(
-      context,
-      titulo: 'Nome do treino',
-      dica: 'Ex.: Treino A - Peito e Tríceps',
-    );
-    if (nome == null || nome.isEmpty || !mounted) return;
-    final grupos = await pedirTexto(
-      context,
-      titulo: 'Grupos musculares',
-      dica: 'Ex.: Peito, Tríceps (separe por vírgula)',
-    );
-    if (!mounted) return;
-    final lista = (grupos ?? '')
-        .split(',')
-        .map((g) => g.trim())
-        .where((g) => g.isNotEmpty)
-        .toList();
-    final t = Treino(id: novoId(), dia: nome, grupos: lista, exercicios: []);
-    appState.treinos.add(t);
+    final info = await pedirInfoPrograma(context, titulo: 'Novo treino');
+    if (info == null || !mounted) return;
+    final p = Programa(id: novoId(), nome: info.nome, tipo: info.tipo, dias: []);
+    appState.programas.add(p);
     await appState.salvar();
     if (!mounted) return;
     Navigator.push(context,
-        MaterialPageRoute(builder: (_) => TreinoScreen(treinoId: t.id)));
+        MaterialPageRoute(builder: (_) => ProgramaScreen(programaId: p.id)));
+  }
+
+  Future<void> _editar(Programa p) async {
+    final info = await pedirInfoPrograma(context,
+        titulo: 'Editar treino', nome: p.nome, tipo: p.tipo);
+    if (info == null) return;
+    p.nome = info.nome;
+    p.tipo = info.tipo;
+    await appState.salvar();
+  }
+
+  Future<void> _excluir(Programa p) async {
+    final ok = await confirmar(context, 'Excluir treino',
+        'Excluir "${p.nome}" e todos os seus dias? O histórico é mantido.');
+    if (!ok) return;
+    appState.programas.removeWhere((x) => x.id == p.id);
+    await appState.salvar();
   }
 
   void _iniciar(Treino t) {
     if (t.exercicios.isEmpty) {
-      aviso(context, 'Adicione exercícios ao treino primeiro.');
+      aviso(context, 'Adicione exercícios a este dia primeiro.');
       return;
     }
     Navigator.push(
       context,
       MaterialPageRoute(builder: (_) => ModoTreinoScreen(treinoId: t.id)),
     );
-  }
-
-  Future<void> _renomear(Treino t) async {
-    final nome = await pedirTexto(context, titulo: 'Renomear treino', inicial: t.dia);
-    if (nome == null || nome.isEmpty) return;
-    t.dia = nome;
-    await appState.salvar();
-  }
-
-  Future<void> _excluir(Treino t) async {
-    final ok = await confirmar(
-        context, 'Excluir treino', 'Excluir "${t.dia}"? O histórico é mantido.');
-    if (!ok) return;
-    appState.treinos.removeWhere((x) => x.id == t.id);
-    await appState.salvar();
   }
 
   void _menuNovo() {
@@ -2581,10 +3554,86 @@ class _HomeScreenState extends State<HomeScreen> {
             Icon(Icons.fitness_center, size: 72, color: Colors.white24),
             SizedBox(height: 16),
             Text(
-              'Nenhum treino ainda.\nToque em "Novo treino" para ler uma planilha ou criar o seu.',
+              'Nenhum treino ainda.\nToque em "Novo treino" para ler uma planilha, gerar com IA ou criar o seu.',
               textAlign: TextAlign.center,
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _cartaoPrograma(Programa p) {
+    final prox = p.proximoDia();
+    final rotuloDias = p.dias.length == 1 ? 'dia' : 'dias';
+    var resumo = '${p.dias.length} $rotuloDias';
+    if (prox != null && p.dias.length > 1) {
+      resumo = '$resumo • próximo: ${prox.dia}';
+    }
+    final ultimo = p.ultimoTreinoEm;
+    return Card(
+      color: Theme.of(context).colorScheme.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      margin: const EdgeInsets.only(bottom: 12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => ProgramaScreen(programaId: p.id)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      p.nome,
+                      style: const TextStyle(
+                          fontSize: 20, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  if (prox != null)
+                    IconButton(
+                      icon: const Icon(Icons.play_circle_fill,
+                          color: Colors.cyanAccent, size: 30),
+                      tooltip: 'Iniciar ${prox.dia}',
+                      onPressed: () => _iniciar(prox),
+                    ),
+                  PopupMenuButton<String>(
+                    onSelected: (v) {
+                      if (v == 'editar') {
+                        _editar(p);
+                      } else {
+                        _excluir(p);
+                      }
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: 'editar', child: Text('Editar nome e tipo')),
+                      PopupMenuItem(value: 'excluir', child: Text('Excluir')),
+                    ],
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Chip(
+                label: Text(
+                  p.tipo,
+                  style: const TextStyle(
+                      color: Colors.black, fontWeight: FontWeight.bold),
+                ),
+                backgroundColor: Colors.cyanAccent,
+                visualDensity: VisualDensity.compact,
+              ),
+              const SizedBox(height: 8),
+              Text(resumo, style: const TextStyle(color: Colors.white70)),
+              if (ultimo != null)
+                Text('último treino: ${fmtData(ultimo)}',
+                    style: const TextStyle(color: Colors.white38, fontSize: 12)),
+            ],
+          ),
         ),
       ),
     );
@@ -2595,7 +3644,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return ListenableBuilder(
       listenable: appState,
       builder: (context, _) {
-        final treinos = appState.treinos;
+        final programas = appState.programas;
         return Scaffold(
           appBar: AppBar(
             title: const Text(
@@ -2623,93 +3672,11 @@ class _HomeScreenState extends State<HomeScreen> {
                   )
                 : null,
           ),
-          body: treinos.isEmpty
+          body: programas.isEmpty
               ? _vazio()
-              : ListView.builder(
+              : ListView(
                   padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
-                  itemCount: treinos.length,
-                  itemBuilder: (context, index) {
-                    final t = treinos[index];
-                    var resumo = '${t.exercicios.length} exercícios';
-                    if (t.ultimoTreino != null) {
-                      resumo = '$resumo • último: ${fmtData(t.ultimoTreino)}';
-                    }
-                    return Card(
-                      color: Theme.of(context).colorScheme.surface,
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16)),
-                      margin: const EdgeInsets.only(bottom: 12),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(16),
-                        onTap: () => Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                              builder: (_) => TreinoScreen(treinoId: t.id)),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      t.dia,
-                                      style: const TextStyle(
-                                          fontSize: 20, fontWeight: FontWeight.bold),
-                                    ),
-                                  ),
-                                  IconButton(
-                                    icon: const Icon(Icons.play_circle_fill,
-                                        color: Colors.cyanAccent, size: 30),
-                                    tooltip: 'Iniciar treino',
-                                    onPressed: () => _iniciar(t),
-                                  ),
-                                  PopupMenuButton<String>(
-                                    onSelected: (v) {
-                                      if (v == 'renomear') {
-                                        _renomear(t);
-                                      } else {
-                                        _excluir(t);
-                                      }
-                                    },
-                                    itemBuilder: (_) => const [
-                                      PopupMenuItem(
-                                          value: 'renomear', child: Text('Renomear')),
-                                      PopupMenuItem(
-                                          value: 'excluir', child: Text('Excluir')),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                              if (t.grupos.isNotEmpty) ...[
-                                const SizedBox(height: 4),
-                                Wrap(
-                                  spacing: 8,
-                                  children: t.grupos
-                                      .map<Widget>((g) => Chip(
-                                            label: Text(
-                                              g,
-                                              style: const TextStyle(
-                                                  color: Colors.black,
-                                                  fontWeight: FontWeight.bold),
-                                            ),
-                                            backgroundColor: Colors.cyanAccent,
-                                            visualDensity: VisualDensity.compact,
-                                          ))
-                                      .toList(),
-                                ),
-                              ],
-                              const SizedBox(height: 8),
-                              Text(resumo,
-                                  style: const TextStyle(color: Colors.white54)),
-                            ],
-                          ),
-                        ),
-                      ),
-                    );
-                  },
+                  children: programas.map<Widget>(_cartaoPrograma).toList(),
                 ),
           floatingActionButton: FloatingActionButton.extended(
             backgroundColor: Colors.cyanAccent,
@@ -2734,18 +3701,21 @@ class GerarScreen extends StatefulWidget {
 }
 
 class _GerarScreenState extends State<GerarScreen> {
+  String _modalidade = 'Musculação';
   String _objetivo = 'Hipertrofia';
   String _nivel = 'Iniciante';
   String _dias = '4';
   String _local = 'Academia completa';
   String _tempo = '60 min';
   final TextEditingController _obs = TextEditingController();
+  final TextEditingController _nomePrograma = TextEditingController();
   bool _carregando = false;
   List<Treino>? _resultado;
 
   @override
   void dispose() {
     _obs.dispose();
+    _nomePrograma.dispose();
     super.dispose();
   }
 
@@ -2780,6 +3750,7 @@ class _GerarScreenState extends State<GerarScreen> {
     setState(() => _carregando = true);
     try {
       final r = await IaService.gerarTreinos(
+        modalidade: _modalidade,
         objetivo: _objetivo,
         nivel: _nivel,
         dias: int.parse(_dias),
@@ -2791,6 +3762,7 @@ class _GerarScreenState extends State<GerarScreen> {
       if (r.isEmpty) {
         aviso(context, 'A IA não montou nenhum treino. Tente de novo.');
       } else {
+        _nomePrograma.text = '$_modalidade • $_objetivo';
         setState(() => _resultado = r);
       }
     } catch (e) {
@@ -2803,12 +3775,16 @@ class _GerarScreenState extends State<GerarScreen> {
   Future<void> _salvar() async {
     final r = _resultado;
     if (r == null) return;
-    appState.treinos.addAll(r);
+    final nome = _nomePrograma.text.trim().isEmpty
+        ? '$_modalidade • $_objetivo'
+        : _nomePrograma.text.trim();
+    appState.programas.add(
+        Programa(id: novoId(), nome: nome, tipo: _modalidade, dias: r));
     await appState.salvar();
     if (!mounted) return;
     setState(() => _resultado = null);
     abaAtual.value = 0;
-    aviso(context, '${r.length} treino(s) salvo(s)!');
+    aviso(context, 'Treino "$nome" salvo com ${r.length} dia(s)!');
   }
 
   Widget _cartaoResultado(Treino t) {
@@ -2855,6 +3831,8 @@ class _GerarScreenState extends State<GerarScreen> {
         padding: const EdgeInsets.all(16),
         children: [
           if (r == null) ...[
+            _opcoes('Modalidade', ['Musculação', 'Calistenia', 'Corrida'],
+                _modalidade, (v) => _modalidade = v),
             _opcoes('Objetivo',
                 ['Hipertrofia', 'Emagrecimento', 'Força', 'Condicionamento'],
                 _objetivo, (v) => _objetivo = v),
@@ -2864,7 +3842,13 @@ class _GerarScreenState extends State<GerarScreen> {
                 (v) => _dias = v),
             _opcoes(
                 'Onde você treina',
-                ['Academia completa', 'Só halteres', 'Em casa (peso do corpo)'],
+                [
+                  'Academia completa',
+                  'Só halteres',
+                  'Em casa (peso do corpo)',
+                  'Parque (barras)',
+                  'Rua / esteira'
+                ],
                 _local,
                 (v) => _local = v),
             _opcoes('Tempo por treino', ['30 min', '45 min', '60 min', '90 min'],
@@ -2888,6 +3872,12 @@ class _GerarScreenState extends State<GerarScreen> {
             const Text(
               'Treino gerado pela IA. Revise e ajuste conforme sua condição física; se tiver lesões ou dúvidas, consulte um profissional.',
               style: TextStyle(color: Colors.white54),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _nomePrograma,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: const InputDecoration(labelText: 'Nome do treino'),
             ),
             const SizedBox(height: 12),
             ...r.map<Widget>(_cartaoResultado),
@@ -2948,6 +3938,7 @@ class MainShell extends StatelessWidget {
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await appState.carregar();
+  await Notificacoes.iniciar();
   ExDb.instance.garantir(); // baixa em segundo plano a base de imagens
   runApp(const WorkoutApp());
 }
