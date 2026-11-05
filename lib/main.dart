@@ -7,13 +7,10 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_local_notifications/flutter_local_notifications.dart' as fln;
 import 'package:google_generative_ai/google_generative_ai.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:timezone/data/latest_all.dart' as tzdata;
-import 'package:timezone/timezone.dart' as tz;
 
 String novoId() => DateTime.now().microsecondsSinceEpoch.toString();
 
@@ -478,6 +475,12 @@ class AppState extends ChangeNotifier {
   String groqKey = '';
   String groqModelo = kGroqModeloPadrao;
 
+  /// Liga/desliga o aviso de fim de descanso (notificação no celular e no relógio).
+  bool avisosAtivos = true;
+
+  /// Treino guiado em andamento: {treinoId, i, feitas: {indiceExercicio: series}, quando}.
+  Map<String, dynamic>? sessaoAtiva;
+
   String get chaveAtiva => provedor == 'groq' ? groqKey : apiKey;
   String get nomeProvedor => provedor == 'groq' ? 'Groq' : 'Gemini';
 
@@ -499,6 +502,13 @@ class AppState extends ChangeNotifier {
     apiKey = p.getString('geminiKey') ?? '';
     modelo = p.getString('modelo') ?? kModeloPadrao;
     groqKey = p.getString('groqKey') ?? '';
+    avisosAtivos = p.getBool('avisos') ?? true;
+    try {
+      final sa = p.getString('sessao_ativa');
+      if (sa != null) {
+        sessaoAtiva = Map<String, dynamic>.from(jsonDecode(sa) as Map);
+      }
+    } catch (_) {}
     final salvoGroq = p.getString('groqModelo');
     // modelo antigo (aposentado) é trocado pelo padrão atual
     groqModelo = (salvoGroq == null || salvoGroq == 'qwen/qwen3.6-27b')
@@ -562,6 +572,30 @@ class AppState extends ChangeNotifier {
     await p.setString('groqKey', groqKey);
     await p.setString('groqModelo', groqModelo);
     notifyListeners();
+  }
+
+  Future<void> salvarAvisos(bool v) async {
+    avisosAtivos = v;
+    final p = await SharedPreferences.getInstance();
+    await p.setBool('avisos', v);
+    notifyListeners();
+  }
+
+  Future<void> salvarSessaoAtiva(String treinoId, int i, Map<int, int> feitas) async {
+    sessaoAtiva = {
+      'treinoId': treinoId,
+      'i': i,
+      'feitas': feitas.map((k, v) => MapEntry('$k', v)),
+      'quando': DateTime.now().toIso8601String(),
+    };
+    final p = await SharedPreferences.getInstance();
+    await p.setString('sessao_ativa', jsonEncode(sessaoAtiva));
+  }
+
+  Future<void> limparSessaoAtiva() async {
+    sessaoAtiva = null;
+    final p = await SharedPreferences.getInstance();
+    await p.remove('sessao_ativa');
   }
 
   /// Última carga registrada no histórico para um exercício (pelo nome).
@@ -1495,103 +1529,59 @@ class BarraDescanso extends StatelessWidget {
   }
 }
 
-/// Avisos de fim de descanso. A notificação também aparece (e vibra) no relógio
-/// pareado, porque o Wear OS espelha as notificações do celular.
+/// Avisos de fim de descanso. Um alarme nativo do Android dispara a notificação,
+/// que também aparece (e vibra) no relógio pareado.
 class Notificacoes {
   Notificacoes._();
 
-  static final fln.FlutterLocalNotificationsPlugin _plugin =
-      fln.FlutterLocalNotificationsPlugin();
-  static bool _pronto = false;
-  static const int _idDescanso = 1001;
-  static const int _idTeste = 1002;
+  static const MethodChannel _canal = MethodChannel('treino/alarme');
 
-  static fln.AndroidFlutterLocalNotificationsPlugin? get _android =>
-      _plugin.resolvePlatformSpecificImplementation<
-          fln.AndroidFlutterLocalNotificationsPlugin>();
-
-  static Future<void> iniciar() async {
-    if (_pronto) return;
-    try {
-      tzdata.initializeTimeZones();
-      const android = fln.AndroidInitializationSettings('@mipmap/ic_launcher');
-      await _plugin
-          .initialize(const fln.InitializationSettings(android: android));
-      _pronto = true;
-    } catch (_) {}
-  }
-
-  static fln.NotificationDetails _detalhes() => fln.NotificationDetails(
-        android: fln.AndroidNotificationDetails(
-          'descanso',
-          'Fim do descanso',
-          channelDescription:
-              'Avisa quando o descanso acaba (aparece também no relógio)',
-          importance: fln.Importance.max,
-          priority: fln.Priority.high,
-          enableVibration: true,
-          vibrationPattern: Int64List.fromList([0, 400, 200, 400]),
-        ),
-      );
+  static Future<void> iniciar() async {}
 
   static Future<bool> pedirPermissao() async {
-    await iniciar();
     try {
-      return (await _android?.requestNotificationsPermission()) ?? false;
+      return (await _canal.invokeMethod<bool>('pedirNotificacoes')) ?? false;
     } catch (_) {
       return false;
     }
   }
 
   static Future<void> pedirAlarmeExato() async {
-    await iniciar();
     try {
-      await _android?.requestExactAlarmsPermission();
+      await _canal.invokeMethod<bool>('pedirAlarmeExato');
     } catch (_) {}
   }
 
-  static Future<bool> _agendar(
-      int id, int segundos, String titulo, String corpo) async {
-    await iniciar();
-    if (!_pronto || segundos <= 0) return false;
+  static Future<bool> _agendar(int segundos, String titulo, String corpo,
+      {bool teste = false}) async {
+    if (segundos <= 0) return false;
     try {
-      final quando =
-          tz.TZDateTime.now(tz.local).add(Duration(seconds: segundos));
-      var exato = false;
-      try {
-        exato = (await _android?.canScheduleExactNotifications()) ?? false;
-      } catch (_) {}
-      await _plugin.zonedSchedule(
-        id,
-        titulo,
-        corpo,
-        quando,
-        _detalhes(),
-        androidScheduleMode: exato
-            ? fln.AndroidScheduleMode.exactAllowWhileIdle
-            : fln.AndroidScheduleMode.inexactAllowWhileIdle,
-        uiLocalNotificationDateInterpretation:
-            fln.UILocalNotificationDateInterpretation.absoluteTime,
-      );
-      return true;
+      return (await _canal.invokeMethod<bool>('agendar', {
+            'segundos': segundos,
+            'titulo': titulo,
+            'corpo': corpo,
+            'teste': teste,
+          })) ??
+          false;
     } catch (_) {
       return false;
     }
   }
 
-  static Future<bool> agendarFimDescanso(int segundos, String exercicio) =>
-      _agendar(_idDescanso, segundos, 'Descanso acabou!',
-          'Hora de voltar: $exercicio');
+  static Future<bool> agendarFimDescanso(int segundos, String exercicio) {
+    if (!appState.avisosAtivos) return Future.value(false);
+    return _agendar(segundos, 'Descanso acabou!', 'Hora de voltar: $exercicio');
+  }
 
   static Future<void> cancelarDescanso() async {
-    if (!_pronto) return;
     try {
-      await _plugin.cancel(_idDescanso);
+      await _canal.invokeMethod<bool>('cancelar');
     } catch (_) {}
   }
 
-  static Future<bool> agendarTeste() => _agendar(_idTeste, 10, 'Treino AI',
-      'Teste: se o relógio vibrou, está tudo certo!');
+  static Future<bool> agendarTeste() => _agendar(
+      10, 'Treino AI', 'Teste: se o relógio vibrou, está tudo certo!',
+      teste: true);
 }
 
 class _Regiao {
@@ -1946,6 +1936,16 @@ class _ConfigScreenState extends State<ConfigScreen> {
             style: TextStyle(color: Colors.white54),
           ),
           const SizedBox(height: 12),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Avisar ao fim do descanso'),
+            subtitle: const Text('Notificação no celular e no relógio'),
+            value: appState.avisosAtivos,
+            onChanged: (v) async {
+              await appState.salvarAvisos(v);
+              if (mounted) setState(() {});
+            },
+          ),
           OutlinedButton.icon(
             onPressed: () async {
               final ok = await Notificacoes.pedirPermissao();
@@ -1954,7 +1954,7 @@ class _ConfigScreenState extends State<ConfigScreen> {
                   context,
                   ok
                       ? 'Notificações permitidas.'
-                      : 'Permissão não concedida. Ative as notificações do app nos ajustes do Android.');
+                      : 'Se o Android perguntou, toque em "Permitir". Se nada apareceu, ative as notificações do Treino AI nos ajustes do Android.');
             },
             icon: const Icon(Icons.notifications_active),
             label: const Text('Permitir notificações'),
@@ -2749,6 +2749,53 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
   int _restante = 0;
   String _nomeDescanso = '';
 
+  @override
+  void initState() {
+    super.initState();
+    _restaurar();
+  }
+
+  /// Retoma de onde parou se o app foi fechado no meio do treino.
+  void _restaurar() {
+    final sa = appState.sessaoAtiva;
+    final t = _treino;
+    if (sa == null || t == null || t.exercicios.isEmpty) return;
+    if (sa['treinoId'] != widget.treinoId) return;
+    final quando = DateTime.tryParse('${sa['quando']}');
+    if (quando == null || DateTime.now().difference(quando).inHours >= 8) return;
+    var retomou = false;
+    final feitas = sa['feitas'];
+    if (feitas is Map) {
+      feitas.forEach((k, v) {
+        final idx = int.tryParse('$k');
+        if (idx != null && idx >= 0 && idx < t.exercicios.length) {
+          final n = paraInt(v, 0);
+          if (n > 0) {
+            _feitas[t.exercicios[idx]] = n;
+            retomou = true;
+          }
+        }
+      });
+    }
+    _i = paraInt(sa['i'], 0).clamp(0, t.exercicios.length - 1).toInt();
+    if (retomou) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) aviso(context, 'Retomando de onde você parou.');
+      });
+    }
+  }
+
+  void _persistir() {
+    final t = _treino;
+    if (t == null) return;
+    final m = <int, int>{};
+    for (var k = 0; k < t.exercicios.length; k++) {
+      final f = _feitas[t.exercicios[k]] ?? 0;
+      if (f > 0) m[k] = f;
+    }
+    appState.salvarSessaoAtiva(t.id, _i, m);
+  }
+
   Treino? get _treino {
     for (final t in appState.todosTreinos) {
       if (t.id == widget.treinoId) return t;
@@ -2810,6 +2857,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
   void _ir(int novo) {
     _fecharDescanso();
     setState(() => _i = novo);
+    _persistir();
   }
 
   void _marcarSerie(Exercicio ex, int i) {
@@ -2820,6 +2868,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
       setState(() => _feitas[ex] = i + 1);
       _iniciarDescanso(ex.descanso, ex.nome);
     }
+    _persistir();
   }
 
   /// Conclui a série atual e inicia o descanso (sem descanso após a última série do treino).
@@ -2833,6 +2882,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
     } else {
       _iniciarDescanso(ex.descanso, ex.nome);
     }
+    _persistir();
   }
 
   /// Desfaz a última série; se não há séries feitas, volta ao exercício anterior.
@@ -2844,6 +2894,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
     } else if (_i > 0) {
       _ir(_i - 1);
     }
+    _persistir();
   }
 
   Future<void> _editarCarga(Exercicio ex) async {
@@ -2883,13 +2934,17 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
     ));
     t.ultimoTreino = agora;
     await appState.salvar();
+    await appState.limparSessaoAtiva();
   }
 
   Future<void> _finalizar(Treino t) async {
     if (!_temProgresso()) {
       final sair = await confirmar(
           context, 'Nenhuma série marcada', 'Sair sem registrar este treino?');
-      if (sair && mounted) Navigator.pop(context);
+      if (sair) {
+        await appState.limparSessaoAtiva();
+        if (mounted) Navigator.pop(context);
+      }
       return;
     }
     await _registrar(t);
@@ -2900,7 +2955,8 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
 
   Future<void> _encerrar(Treino t) async {
     if (!_temProgresso()) {
-      Navigator.pop(context);
+      await appState.limparSessaoAtiva();
+      if (mounted) Navigator.pop(context);
       return;
     }
     final r = await showDialog<String>(
@@ -2929,6 +2985,8 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
     );
     if (!mounted) return;
     if (r == 'sair') {
+      await appState.limparSessaoAtiva();
+      if (!mounted) return;
       Navigator.pop(context);
     } else if (r == 'registrar') {
       await _registrar(t);
@@ -3544,6 +3602,64 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Widget? _bannerSessao() {
+    final s = appState.sessaoAtiva;
+    if (s == null) return null;
+    final quando = DateTime.tryParse('${s['quando']}');
+    if (quando == null || DateTime.now().difference(quando).inHours >= 8) {
+      return null;
+    }
+    Treino? alvo;
+    for (final x in appState.todosTreinos) {
+      if (x.id == s['treinoId']) alvo = x;
+    }
+    if (alvo == null) return null;
+    final dia = alvo;
+    return Card(
+      color: const Color(0xFF16323A),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: Colors.cyanAccent),
+      ),
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Treino em andamento',
+                style: TextStyle(
+                    color: Colors.cyanAccent, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 4),
+            Text(dia.dia,
+                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: () => _iniciar(dia),
+                    icon: const Icon(Icons.play_arrow),
+                    label: const Text('Continuar de onde parou'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                TextButton(
+                  onPressed: () async {
+                    await appState.limparSessaoAtiva();
+                    if (mounted) setState(() {});
+                  },
+                  child: const Text('Descartar',
+                      style: TextStyle(color: Colors.white54)),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _vazio() {
     return const Center(
       child: Padding(
@@ -3645,6 +3761,7 @@ class _HomeScreenState extends State<HomeScreen> {
       listenable: appState,
       builder: (context, _) {
         final programas = appState.programas;
+        final banner = _bannerSessao();
         return Scaffold(
           appBar: AppBar(
             title: const Text(
@@ -3676,7 +3793,10 @@ class _HomeScreenState extends State<HomeScreen> {
               ? _vazio()
               : ListView(
                   padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
-                  children: programas.map<Widget>(_cartaoPrograma).toList(),
+                  children: [
+                    if (banner != null) banner,
+                    ...programas.map<Widget>(_cartaoPrograma),
+                  ],
                 ),
           floatingActionButton: FloatingActionButton.extended(
             backgroundColor: Colors.cyanAccent,
