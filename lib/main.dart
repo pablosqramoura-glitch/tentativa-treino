@@ -87,13 +87,20 @@ class Treino {
   List<Exercicio> exercicios;
   String? ultimoTreino;
 
+  /// Versão alternativa do dia (com ou sem equipamentos). [exercicios] é sempre
+  /// a lista ativa; [modoSem] diz se a lista ativa é a versão sem equipamentos.
+  List<Exercicio> exerciciosAlt;
+  bool modoSem;
+
   Treino({
     required this.id,
     required this.dia,
     required this.grupos,
     required this.exercicios,
     this.ultimoTreino,
-  });
+    List<Exercicio>? exerciciosAlt,
+    this.modoSem = false,
+  }) : exerciciosAlt = exerciciosAlt ?? [];
 
   factory Treino.fromJson(Map<String, dynamic> j) {
     final grupos = <String>[];
@@ -110,12 +117,21 @@ class Treino {
         exercicios.add(Exercicio.fromJson(Map<String, dynamic>.from(item as Map)));
       }
     }
+    final alt = <Exercicio>[];
+    final a = j['exerciciosAlt'];
+    if (a is List) {
+      for (final item in a) {
+        alt.add(Exercicio.fromJson(Map<String, dynamic>.from(item as Map)));
+      }
+    }
     return Treino(
       id: j['id']?.toString() ?? novoId(),
       dia: '${j['dia'] ?? 'Treino'}',
       grupos: grupos,
       exercicios: exercicios,
       ultimoTreino: j['ultimoTreino']?.toString(),
+      exerciciosAlt: alt,
+      modoSem: j['modoSem'] == true,
     );
   }
 
@@ -125,6 +141,8 @@ class Treino {
         'gruposMusculares': grupos,
         'exercicios': exercicios.map((e) => e.toJson()).toList(),
         'ultimoTreino': ultimoTreino,
+        'exerciciosAlt': exerciciosAlt.map((e) => e.toJson()).toList(),
+        'modoSem': modoSem,
       };
 }
 
@@ -335,6 +353,7 @@ const Map<String, List<ExBib>> kBiblioteca = {
     ExBib('Pulldown com Braços Estendidos', 'Straight-Arm Pulldown'),
     ExBib('Levantamento Terra', 'Barbell Deadlift'),
     ExBib('Hiperextensão Lombar', 'Hyperextensions (Back Extensions)'),
+    ExBib('Superman', 'Superman'),
   ],
   'Ombros': [
     ExBib('Desenvolvimento com Barra', 'Barbell Shoulder Press'),
@@ -348,6 +367,7 @@ const Map<String, List<ExBib>> kBiblioteca = {
     ExBib('Face Pull', 'Face Pull'),
     ExBib('Encolhimento com Barra', 'Barbell Shrug'),
     ExBib('Encolhimento com Halteres', 'Dumbbell Shrug'),
+    ExBib('Flexão Pike', 'Pike Push-Up'),
   ],
   'Bíceps': [
     ExBib('Rosca Direta com Barra', 'Barbell Curl'),
@@ -368,6 +388,7 @@ const Map<String, List<ExBib>> kBiblioteca = {
     ExBib('Mergulho no Banco', 'Bench Dips'),
     ExBib('Paralelas (Mergulho)', 'Dips - Triceps Version'),
     ExBib('Supino Fechado', 'Close-Grip Barbell Bench Press'),
+    ExBib('Flexão Fechada', 'Push-Ups - Close Triceps Position'),
   ],
   'Quadríceps': [
     ExBib('Agachamento Livre', 'Barbell Full Squat'),
@@ -388,6 +409,7 @@ const Map<String, List<ExBib>> kBiblioteca = {
     ExBib('Levantamento Terra Romeno', 'Romanian Deadlift'),
     ExBib('Bom Dia', 'Good Morning'),
     ExBib('Flexora em Pé', 'Standing Leg Curl'),
+    ExBib('Ponte Unilateral', 'Single Leg Glute Bridge'),
   ],
   'Glúteos': [
     ExBib('Elevação Pélvica com Barra', 'Barbell Hip Thrust'),
@@ -401,6 +423,7 @@ const Map<String, List<ExBib>> kBiblioteca = {
     ExBib('Panturrilha em Pé', 'Standing Calf Raises'),
     ExBib('Panturrilha Sentado', 'Seated Calf Raise'),
     ExBib('Panturrilha no Leg Press', 'Calf Press On The Leg Press Machine'),
+    ExBib('Panturrilha em Pé (Peso do Corpo)', 'Standing Calf Raises'),
   ],
   'Abdômen': [
     ExBib('Abdominal Crunch', 'Crunches'),
@@ -455,6 +478,50 @@ String? enPorNomePt(String nomePt) {
   for (final lista in kBiblioteca.values) {
     for (final e in lista) {
       if (normalizar(e.nome) == alvo) return e.en;
+    }
+  }
+  return null;
+}
+
+/// Exercícios da biblioteca que não precisam de equipamento (peso do corpo).
+const Set<String> kSemEquipamento = {
+  'Flexão de Braço',
+  'Flexão Fechada',
+  'Flexão Diamante',
+  'Flexão com Pés Elevados',
+  'Flexão Pike',
+  'Agachamento (Peso do Corpo)',
+  'Afundo (Peso do Corpo)',
+  'Agachamento Pistol',
+  'Prancha',
+  'Prancha Lateral',
+  'Escalador (Mountain Climber)',
+  'Burpee',
+  'Polichinelo',
+  'Superman',
+  'Ponte de Glúteos',
+  'Ponte Unilateral',
+  'Abdominal Crunch',
+  'Abdominal Bicicleta',
+  'Elevação de Pernas Deitado',
+  'Mergulho no Banco',
+  'Panturrilha em Pé (Peso do Corpo)',
+  'Caminhada',
+  'Corrida Leve',
+  'Tiros (Corrida Intervalada)',
+};
+
+final Set<String> _semEquipamentoNorm = kSemEquipamento.map(normalizar).toSet();
+
+bool ehSemEquipamento(String nomePt) =>
+    _semEquipamentoNorm.contains(normalizar(nomePt));
+
+/// Grupo da biblioteca a que um exercício (pelo nome em português) pertence.
+String? grupoDe(String nomePt) {
+  final alvo = normalizar(nomePt);
+  for (final entrada in kBiblioteca.entries) {
+    for (final e in entrada.value) {
+      if (normalizar(e.nome) == alvo) return entrada.key;
     }
   }
   return null;
@@ -1146,6 +1213,7 @@ Se houver vários dias de treino (A, B, C...), devolva um item da lista para cad
     final tipo = modalidade == 'Calistenia'
         ? 'calistenia'
         : (modalidade == 'Corrida' ? 'corrida' : 'musculacao');
+    final semEquip = local.startsWith('Sem equipamentos');
     String descTipo;
     String regrasTipo;
     List<String>? grupos;
@@ -1180,7 +1248,7 @@ Você é um personal trainer experiente. Monte um plano de treino com estas info
 - Nível: $nivel
 - Dias de treino por semana: $dias (gere exatamente $dias itens: Treino A, B, C...)
 - Local/equipamento: $local
-- Duração aproximada de cada treino: $minutos minutos
+${semEquip ? '- IMPORTANTE: o aluno NÃO tem nenhum equipamento. Use somente exercícios com o peso do corpo (pode usar cadeira, parede, degrau ou mochila). Não use barras, halteres nem máquinas.\n' : ''}- Duração aproximada de cada treino: $minutos minutos
 - Observações do aluno: $obs
 
 Responda SOMENTE com JSON (lista), sem texto extra, neste formato:
@@ -1200,7 +1268,13 @@ Biblioteca:
 ${_listaBiblioteca(grupos: grupos)}
 ''';
     final bruto = await _gerar(prompt);
-    return _treinosDeJson(bruto);
+    final resultado = _treinosDeJson(bruto);
+    if (semEquip) {
+      for (final d in resultado) {
+        d.modoSem = true;
+      }
+    }
+    return resultado;
   }
 
   static Future<List<Sugestao>> sugerir(Treino t) async {
@@ -1232,6 +1306,82 @@ Escreva em português.
         .map<Sugestao>(
             (e) => Sugestao.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
+  }
+
+  static List<Exercicio> _exerciciosDeJson(String bruto) {
+    final texto = _extrairJson(bruto);
+    if (texto.trim().isEmpty) {
+      throw IaAviso('A IA não devolveu resposta. Tente de novo.');
+    }
+    final decoded = jsonDecode(texto);
+    List<dynamic> lista;
+    if (decoded is List) {
+      lista = decoded;
+    } else if (decoded is Map && decoded['exercicios'] is List) {
+      lista = decoded['exercicios'] as List;
+    } else {
+      lista = [decoded];
+    }
+    return lista
+        .map<Exercicio>(
+            (e) => Exercicio.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  /// Sugere exercícios para trocar [ex] por um equivalente.
+  static Future<List<Exercicio>> sugerirTroca({
+    required Treino dia,
+    required Exercicio ex,
+    required bool semEquip,
+  }) async {
+    final regra = semEquip
+        ? 'Use SOMENTE exercícios sem equipamento (peso do corpo; pode usar cadeira, parede, degrau ou mochila).'
+        : 'Pode usar equipamentos de academia, halteres e máquinas.';
+    final grupos = dia.grupos.isEmpty ? 'não informados' : dia.grupos.join(', ');
+    final prompt = '''
+Você é um personal trainer experiente. O aluno quer TROCAR o exercício "${ex.nome}" (${ex.series} x ${ex.repeticoes}) do treino "${dia.dia}" (grupos: $grupos).
+Sugira 5 exercícios alternativos que trabalhem o MESMO músculo principal.
+$regra
+Responda SOMENTE com JSON (lista), sem texto extra:
+[{"nome": "Flexão de Braço", "nomeEn": "Pushups", "series": 3, "repeticoes": "10-12", "descanso": 60, "carga": 0}]
+Nomes em português do Brasil; "nomeEn" é o nome padrão em inglês (usado para buscar a imagem); "carga" sempre 0.
+Prefira exercícios da biblioteca abaixo (formato "nome = nomeEn") quando fizerem sentido.
+
+Biblioteca:
+${_listaBiblioteca()}
+''';
+    final r = _exerciciosDeJson(await _gerar(prompt));
+    final atual = ex.nome.toLowerCase().trim();
+    return r.where((e) => e.nome.toLowerCase().trim() != atual).toList();
+  }
+
+  /// Converte um dia inteiro para a versão sem equipamentos (ou com equipamentos).
+  static Future<List<Exercicio>> converterDia({
+    required Treino dia,
+    required bool semEquip,
+  }) async {
+    final versao = semEquip
+        ? 'SEM EQUIPAMENTOS (somente peso do corpo; pode usar cadeira, parede, degrau ou mochila)'
+        : 'COM EQUIPAMENTOS (academia: barras, halteres e máquinas)';
+    final atuais = jsonEncode(dia.exercicios.map((e) => e.toJson()).toList());
+    final prompt = '''
+Você é um personal trainer experiente. Este é o treino "${dia.dia}" (JSON):
+$atuais
+
+Crie a versão $versao deste mesmo treino. Troque cada exercício que não se encaixe por um equivalente que trabalhe o mesmo músculo e mantenha os que já servem. Preserve a ordem e a quantidade de exercícios, e ajuste séries e repetições para ficar equivalente.
+Responda SOMENTE com JSON (lista), sem texto extra:
+[{"nome": "Flexão de Braço", "nomeEn": "Pushups", "series": 3, "repeticoes": "10-12", "descanso": 60, "carga": 0}]
+Nomes em português do Brasil; "nomeEn" é o nome padrão em inglês (usado para buscar a imagem); "carga" sempre 0.
+Prefira exercícios da biblioteca abaixo (formato "nome = nomeEn") quando fizerem sentido.
+
+Biblioteca:
+${_listaBiblioteca()}
+''';
+    final r = _exerciciosDeJson(await _gerar(prompt));
+    if (r.isEmpty) {
+      throw IaAviso('A IA não devolveu exercícios. Tente de novo.');
+    }
+    return r;
   }
 }
 
@@ -1582,6 +1732,48 @@ class Notificacoes {
   static Future<bool> agendarTeste() => _agendar(
       10, 'Treino AI', 'Teste: se o relógio vibrou, está tudo certo!',
       teste: true);
+
+  /// Mostra o aviso imediatamente (sem alarme).
+  static Future<bool> notificarAgora(String titulo, String corpo,
+      {bool teste = false}) async {
+    try {
+      return (await _canal.invokeMethod<bool>('notificarAgora', {
+            'titulo': titulo,
+            'corpo': corpo,
+            'teste': teste,
+          })) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Reforço: quando o cronômetro chega a zero com o app aberto, avisa na hora.
+  static Future<void> avisarFimAgora(String exercicio) async {
+    if (!appState.avisosAtivos) return;
+    await notificarAgora('Descanso acabou!', 'Hora de voltar: $exercicio');
+  }
+
+  static Future<String> diagnostico() async {
+    try {
+      return (await _canal.invokeMethod<String>('diagnostico')) ??
+          'Sem resposta do Android.';
+    } catch (e) {
+      return 'Não consegui consultar o Android: $e';
+    }
+  }
+
+  static Future<void> abrirAjustesNotificacao() async {
+    try {
+      await _canal.invokeMethod<bool>('abrirAjustesNotificacao');
+    } catch (_) {}
+  }
+
+  static Future<void> abrirBateria() async {
+    try {
+      await _canal.invokeMethod<bool>('abrirBateria');
+    } catch (_) {}
+  }
 }
 
 class _Regiao {
@@ -1979,6 +2171,60 @@ class _ConfigScreenState extends State<ConfigScreen> {
             icon: const Icon(Icons.watch),
             label: const Text('Testar aviso no relógio (10 s)'),
           ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: () async {
+              final ok = await Notificacoes.notificarAgora(
+                  'Treino AI', 'Teste imediato: você está vendo este aviso?',
+                  teste: true);
+              if (!mounted) return;
+              aviso(
+                  context,
+                  ok
+                      ? 'Aviso enviado agora. Apareceu no celular e no relógio?'
+                      : 'Não consegui enviar o aviso.');
+            },
+            icon: const Icon(Icons.notification_important),
+            label: const Text('Testar aviso agora (sem alarme)'),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: () async {
+              final texto = await Notificacoes.diagnostico();
+              if (!mounted) return;
+              showDialog<void>(
+                context: context,
+                builder: (context) => AlertDialog(
+                  backgroundColor: kFundoCard,
+                  title: const Text('Diagnóstico dos avisos'),
+                  scrollable: true,
+                  content: SelectableText(texto),
+                  actions: [
+                    TextButton(
+                      onPressed: () {
+                        Navigator.pop(context);
+                        Notificacoes.abrirAjustesNotificacao();
+                      },
+                      child: const Text('Ajustes de notificação'),
+                    ),
+                    TextButton(
+                      onPressed: () {
+                        Navigator.pop(context);
+                        Notificacoes.abrirBateria();
+                      },
+                      child: const Text('Bateria'),
+                    ),
+                    TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('Fechar'),
+                    ),
+                  ],
+                ),
+              );
+            },
+            icon: const Icon(Icons.fact_check),
+            label: const Text('Diagnóstico dos avisos'),
+          ),
           const SizedBox(height: 32),
           const Text('Backup',
               style: TextStyle(
@@ -2296,6 +2542,7 @@ class _TreinoScreenState extends State<TreinoScreen> {
       if (_restante <= 1) {
         t.cancel();
         HapticFeedback.heavyImpact();
+        Notificacoes.avisarFimAgora(_nomeDescanso);
         setState(() => _restante = 0);
       } else {
         setState(() => _restante--);
@@ -2449,6 +2696,114 @@ class _TreinoScreenState extends State<TreinoScreen> {
     }
     ExDb.instance.limparCache();
     await appState.salvar();
+  }
+
+  Future<void> _limparSessaoDoDia(Treino t) async {
+    final s = appState.sessaoAtiva;
+    if (s != null && s['treinoId'] == t.id) {
+      await appState.limparSessaoAtiva();
+    }
+  }
+
+  Future<void> _trocarExercicio(Treino t, Exercicio ex) async {
+    final novo = await Navigator.push<Exercicio>(
+      context,
+      MaterialPageRoute(
+          builder: (_) => TrocarExercicioScreen(treino: t, exercicio: ex)),
+    );
+    if (novo == null || !mounted) return;
+    ex.nome = novo.nome;
+    ex.nomeEn = novo.nomeEn;
+    ex.series = novo.series;
+    ex.repeticoes = novo.repeticoes;
+    ex.descanso = novo.descanso;
+    ex.carga = 0;
+    _feitas.remove(ex);
+    ExDb.instance.limparCache();
+    await _limparSessaoDoDia(t);
+    await appState.salvar();
+    if (mounted) aviso(context, 'Exercício trocado por "${novo.nome}".');
+  }
+
+  Future<void> _alternarVersao(Treino t) async {
+    if (t.exerciciosAlt.isEmpty) return;
+    final atual = t.exercicios;
+    t.exercicios = t.exerciciosAlt;
+    t.exerciciosAlt = atual;
+    t.modoSem = !t.modoSem;
+    _feitas.clear();
+    _fecharDescanso();
+    ExDb.instance.limparCache();
+    await _limparSessaoDoDia(t);
+    await appState.salvar();
+  }
+
+  Future<void> _criarVersao(Treino t) async {
+    if (t.exercicios.isEmpty) {
+      aviso(context, 'Adicione exercícios primeiro.');
+      return;
+    }
+    final querSem = !t.modoSem;
+    if (!await garantirChave(context)) return;
+    if (!mounted) return;
+
+    setState(() => _carregando = true);
+    List<Exercicio> novos = [];
+    try {
+      novos = await IaService.converterDia(dia: t, semEquip: querSem);
+    } catch (e) {
+      if (mounted) aviso(context, mensagemErro(e));
+    } finally {
+      if (mounted) setState(() => _carregando = false);
+    }
+    if (novos.isEmpty || !mounted) return;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: kFundoCard,
+        title: Text(querSem ? 'Versão sem equipamentos' : 'Versão com equipamentos'),
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'O treino atual fica guardado e você alterna entre as duas versões quando quiser.',
+              style: TextStyle(color: Colors.white54),
+            ),
+            const SizedBox(height: 12),
+            ...novos.map<Widget>((e) => Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Text('• ${e.nome} — ${e.series} × ${e.repeticoes}'),
+                )),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancelar', style: TextStyle(color: Colors.white54)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Usar esta versão'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    t.exerciciosAlt = t.exercicios;
+    t.exercicios = novos;
+    t.modoSem = querSem;
+    _feitas.clear();
+    _fecharDescanso();
+    ExDb.instance.limparCache();
+    await _limparSessaoDoDia(t);
+    await appState.salvar();
+    if (mounted) {
+      aviso(context,
+          querSem ? 'Treino sem equipamentos ativado.' : 'Treino com equipamentos ativado.');
+    }
   }
 
   Future<void> _removerExercicio(Treino t, Exercicio ex) async {
@@ -2622,11 +2977,14 @@ class _TreinoScreenState extends State<TreinoScreen> {
                   onSelected: (v) {
                     if (v == 'editar') {
                       _editarExercicio(t, ex: ex);
+                    } else if (v == 'trocar') {
+                      _trocarExercicio(t, ex);
                     } else {
                       _removerExercicio(t, ex);
                     }
                   },
                   itemBuilder: (_) => const [
+                    PopupMenuItem(value: 'trocar', child: Text('Trocar exercício')),
                     PopupMenuItem(value: 'editar', child: Text('Editar')),
                     PopupMenuItem(value: 'remover', child: Text('Remover')),
                   ],
@@ -2692,6 +3050,34 @@ class _TreinoScreenState extends State<TreinoScreen> {
                   style: FilledButton.styleFrom(
                       minimumSize: const Size.fromHeight(52)),
                 ),
+                const SizedBox(height: 16),
+              ],
+              if (t.exercicios.isNotEmpty) ...[
+                if (t.exerciciosAlt.isNotEmpty)
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment<bool>(
+                          value: false,
+                          label: Text('Com equipamentos'),
+                          icon: Icon(Icons.fitness_center)),
+                      ButtonSegment<bool>(
+                          value: true,
+                          label: Text('Sem equipamentos'),
+                          icon: Icon(Icons.accessibility_new)),
+                    ],
+                    selected: {t.modoSem},
+                    onSelectionChanged: (s) {
+                      if (s.first != t.modoSem) _alternarVersao(t);
+                    },
+                  )
+                else
+                  OutlinedButton.icon(
+                    onPressed: _carregando ? null : () => _criarVersao(t),
+                    icon: const Icon(Icons.auto_awesome),
+                    label: Text(t.modoSem
+                        ? 'Criar versão com equipamentos (IA)'
+                        : 'Criar versão sem equipamentos (IA)'),
+                  ),
                 const SizedBox(height: 16),
               ],
               if (t.exercicios.isEmpty)
@@ -2835,6 +3221,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
       if (_restante <= 1) {
         t.cancel();
         HapticFeedback.heavyImpact();
+        Notificacoes.avisarFimAgora(_nomeDescanso);
         setState(() => _restante = 0);
       } else {
         setState(() => _restante--);
@@ -2869,6 +3256,29 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
       _iniciarDescanso(ex.descanso, ex.nome);
     }
     _persistir();
+  }
+
+  Future<void> _trocar(Treino t, Exercicio ex) async {
+    final novo = await Navigator.push<Exercicio>(
+      context,
+      MaterialPageRoute(
+          builder: (_) => TrocarExercicioScreen(treino: t, exercicio: ex)),
+    );
+    if (novo == null || !mounted) return;
+    _fecharDescanso();
+    setState(() {
+      ex.nome = novo.nome;
+      ex.nomeEn = novo.nomeEn;
+      ex.series = novo.series;
+      ex.repeticoes = novo.repeticoes;
+      ex.descanso = novo.descanso;
+      ex.carga = 0;
+      _feitas.remove(ex);
+    });
+    ExDb.instance.limparCache();
+    await appState.salvar();
+    _persistir();
+    if (mounted) aviso(context, 'Exercício trocado por "${novo.nome}".');
   }
 
   /// Conclui a série atual e inicia o descanso (sem descanso após a última série do treino).
@@ -3021,6 +3431,11 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
         title: Text(t.dia),
         actions: [
           IconButton(
+            icon: const Icon(Icons.swap_horiz),
+            tooltip: 'Trocar exercício',
+            onPressed: () => _trocar(t, ex),
+          ),
+          IconButton(
             icon: const Icon(Icons.close),
             tooltip: 'Encerrar treino',
             onPressed: () => _encerrar(t),
@@ -3157,6 +3572,167 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
               ),
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class TrocarExercicioScreen extends StatefulWidget {
+  final Treino treino;
+  final Exercicio exercicio;
+
+  const TrocarExercicioScreen({
+    super.key,
+    required this.treino,
+    required this.exercicio,
+  });
+
+  @override
+  State<TrocarExercicioScreen> createState() => _TrocarExercicioScreenState();
+}
+
+class _TrocarExercicioScreenState extends State<TrocarExercicioScreen> {
+  late bool _sem;
+  late String _grupo;
+  bool _carregando = false;
+  List<Exercicio> _sugestoes = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _sem = widget.treino.modoSem;
+    final detectado = grupoDe(widget.exercicio.nome);
+    if (detectado != null) {
+      _grupo = detectado;
+    } else if (widget.treino.grupos.isNotEmpty &&
+        kBiblioteca.containsKey(widget.treino.grupos.first)) {
+      _grupo = widget.treino.grupos.first;
+    } else {
+      _grupo = kBiblioteca.keys.first;
+    }
+  }
+
+  Exercicio _substituto(String nome, String? en) => Exercicio(
+        nome: nome,
+        nomeEn: (en == null || en.isEmpty) ? null : en,
+        series: widget.exercicio.series,
+        repeticoes: widget.exercicio.repeticoes,
+        descanso: widget.exercicio.descanso,
+        carga: 0,
+      );
+
+  Future<void> _pedirIa() async {
+    if (!await garantirChave(context)) return;
+    if (!mounted) return;
+    setState(() => _carregando = true);
+    try {
+      final r = await IaService.sugerirTroca(
+        dia: widget.treino,
+        ex: widget.exercicio,
+        semEquip: _sem,
+      );
+      if (!mounted) return;
+      if (r.isEmpty) {
+        aviso(context, 'A IA não sugeriu nada. Tente de novo.');
+      } else {
+        setState(() => _sugestoes = r);
+      }
+    } catch (e) {
+      if (mounted) aviso(context, mensagemErro(e));
+    } finally {
+      if (mounted) setState(() => _carregando = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final atual = normalizar(widget.exercicio.nome);
+    final lista = (kBiblioteca[_grupo] ?? const <ExBib>[])
+        .where((e) => normalizar(e.nome) != atual)
+        .where((e) => !_sem || ehSemEquipamento(e.nome))
+        .toList();
+    const titulo = TextStyle(
+        fontSize: 16, fontWeight: FontWeight.bold, color: Colors.cyanAccent);
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Trocar exercício'),
+        bottom: _carregando
+            ? const PreferredSize(
+                preferredSize: Size.fromHeight(3),
+                child: LinearProgressIndicator(minHeight: 3),
+              )
+            : null,
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Text('Trocando: ${widget.exercicio.nome}',
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Somente sem equipamentos'),
+            subtitle: const Text(
+              'Peso do corpo, sem barras, halteres ou máquinas',
+              style: TextStyle(color: Colors.white54),
+            ),
+            value: _sem,
+            onChanged: (v) => setState(() {
+              _sem = v;
+              _sugestoes = [];
+            }),
+          ),
+          const Divider(height: 24),
+          const Text('Sugestões da IA', style: titulo),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: _carregando ? null : _pedirIa,
+            icon: const Icon(Icons.auto_awesome),
+            label: Text(_sugestoes.isEmpty
+                ? 'Pedir sugestões à IA'
+                : 'Pedir outras sugestões'),
+          ),
+          ..._sugestoes.map<Widget>((e) => ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(e.nome),
+                subtitle: Text('${e.series} × ${e.repeticoes}',
+                    style: const TextStyle(color: Colors.white38, fontSize: 12)),
+                trailing: const Icon(Icons.swap_horiz, color: Colors.cyanAccent),
+                onTap: () => Navigator.pop(context, e),
+              )),
+          const Divider(height: 24),
+          const Text('Da biblioteca', style: titulo),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: kBiblioteca.keys
+                .map<Widget>((g) => ChoiceChip(
+                      label: Text(g),
+                      selected: g == _grupo,
+                      onSelected: (_) => setState(() => _grupo = g),
+                    ))
+                .toList(),
+          ),
+          const SizedBox(height: 8),
+          if (lista.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(8),
+              child: Text(
+                'Nenhum exercício sem equipamentos neste grupo na biblioteca. Peça sugestões à IA.',
+                style: TextStyle(color: Colors.white54),
+              ),
+            )
+          else
+            ...lista.map<Widget>((e) => ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(e.nome),
+                  subtitle: Text(e.en,
+                      style: const TextStyle(color: Colors.white38, fontSize: 12)),
+                  onTap: () => Navigator.pop(context, _substituto(e.nome, e.en)),
+                )),
         ],
       ),
     );
@@ -3342,6 +3918,12 @@ class _ProgramaScreenState extends State<ProgramaScreen> {
               ],
               const SizedBox(height: 8),
               Text(resumo, style: const TextStyle(color: Colors.white54)),
+              if (t.modoSem)
+                const Padding(
+                  padding: EdgeInsets.only(top: 6),
+                  child: Text('Versão sem equipamentos ativa',
+                      style: TextStyle(color: Colors.blueAccent, fontSize: 12)),
+                ),
             ],
           ),
         ),
@@ -3965,7 +4547,7 @@ class _GerarScreenState extends State<GerarScreen> {
                 [
                   'Academia completa',
                   'Só halteres',
-                  'Em casa (peso do corpo)',
+                  'Sem equipamentos',
                   'Parque (barras)',
                   'Rua / esteira'
                 ],
