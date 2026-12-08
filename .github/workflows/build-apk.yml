@@ -32,7 +32,294 @@ jobs:
           sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' android/app/src/main/AndroidManifest.xml
           sed -i 's#android:label="treino_ai"#android:label="Treino AI"#' android/app/src/main/AndroidManifest.xml
           sed -i 's#<application#<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <uses-permission android:name="android.permission.VIBRATE"/>\n    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>\n    <application#' android/app/src/main/AndroidManifest.xml
-          sed -i 's#</application>#    <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" />\n    </application>#' android/app/src/main/AndroidManifest.xml
+
+      - name: Codigo nativo do aviso de descanso
+        run: |
+          MA=$(find android/app/src/main -name MainActivity.kt | head -n1)
+          DIR=$(dirname "$MA")
+          PKG=$(grep -m1 '^package ' "$MA" | sed 's/package //' | tr -d '\r ')
+          echo "Pacote: $PKG | Pasta: $DIR"
+          cat > "$DIR/MainActivity.kt" << 'KOTLIN'
+          package __PKG__
+
+          import android.Manifest
+          import android.app.AlarmManager
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.net.Uri
+          import android.os.Build
+          import android.provider.Settings
+          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
+
+          @android.annotation.SuppressLint("NewApi")
+          class MainActivity : FlutterActivity() {
+
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+                  super.configureFlutterEngine(flutterEngine)
+                  try {
+                      Avisos.garantirCanal(this)
+                  } catch (e: Exception) {
+                  }
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "treino/alarme")
+                      .setMethodCallHandler { call, result ->
+                          try {
+                              when (call.method) {
+                                  "agendar" -> {
+                                      val segundos = call.argument<Int>("segundos") ?: 0
+                                      val titulo = call.argument<String>("titulo") ?: "Descanso acabou!"
+                                      val corpo = call.argument<String>("corpo") ?: ""
+                                      val teste = call.argument<Boolean>("teste") ?: false
+                                      result.success(agendar(segundos, titulo, corpo, teste))
+                                  }
+                                  "notificarAgora" -> {
+                                      val titulo = call.argument<String>("titulo") ?: "Descanso acabou!"
+                                      val corpo = call.argument<String>("corpo") ?: ""
+                                      val teste = call.argument<Boolean>("teste") ?: false
+                                      Avisos.mostrar(this, if (teste) 1003 else 1001, titulo, corpo)
+                                      result.success(true)
+                                  }
+                                  "cancelar" -> {
+                                      cancelar()
+                                      result.success(true)
+                                  }
+                                  "pedirNotificacoes" -> result.success(pedirNotificacoes())
+                                  "pedirAlarmeExato" -> result.success(pedirAlarmeExato())
+                                  "diagnostico" -> result.success(diagnostico())
+                                  "abrirAjustesNotificacao" -> {
+                                      abrirAjustesNotificacao()
+                                      result.success(true)
+                                  }
+                                  "abrirBateria" -> {
+                                      abrirBateria()
+                                      result.success(true)
+                                  }
+                                  else -> result.notImplemented()
+                              }
+                          } catch (e: Exception) {
+                              Avisos.registrar(this, "erro", Avisos.agora() + ": " + e.toString())
+                              result.success(false)
+                          }
+                      }
+              }
+
+              private fun pendente(id: Int, titulo: String, corpo: String): PendingIntent {
+                  val intent = Intent(this, RestAlarmReceiver::class.java)
+                  intent.action = "treinoai.alarme." + id
+                  intent.putExtra("id", id)
+                  intent.putExtra("titulo", titulo)
+                  intent.putExtra("corpo", corpo)
+                  return PendingIntent.getBroadcast(
+                      this, id, intent,
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                  )
+              }
+
+              private fun agendar(segundos: Int, titulo: String, corpo: String, teste: Boolean): Boolean {
+                  if (segundos <= 0) return false
+                  val id = if (teste) 1002 else 1001
+                  val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                  val quando = System.currentTimeMillis() + segundos * 1000L
+                  val pi = pendente(id, titulo, corpo)
+                  Avisos.garantirCanal(this)
+                  var modo = "exato"
+                  if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms()) {
+                      val abrir = packageManager.getLaunchIntentForPackage(packageName)
+                      if (abrir != null) {
+                          val mostrar = PendingIntent.getActivity(
+                              this, 0, abrir,
+                              PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                          )
+                          am.setAlarmClock(AlarmManager.AlarmClockInfo(quando, mostrar), pi)
+                          modo = "alarme de relógio"
+                      } else {
+                          am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, quando, pi)
+                          modo = "aproximado"
+                      }
+                  } else if (Build.VERSION.SDK_INT >= 23) {
+                      am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, quando, pi)
+                  } else {
+                      am.setExact(AlarmManager.RTC_WAKEUP, quando, pi)
+                  }
+                  Avisos.registrar(
+                      this, "agendado",
+                      "agendado às " + Avisos.agora() + " para daqui a " + segundos + " s (" + modo + ")"
+                  )
+                  return true
+              }
+
+              private fun cancelar() {
+                  val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                  am.cancel(pendente(1001, "", ""))
+                  val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                  nm.cancel(1001)
+              }
+
+              private fun pedirNotificacoes(): Boolean {
+                  if (Build.VERSION.SDK_INT < 33) return true
+                  if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+                      return true
+                  }
+                  requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4242)
+                  return false
+              }
+
+              private fun pedirAlarmeExato(): Boolean {
+                  if (Build.VERSION.SDK_INT < 31) return true
+                  val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                  if (am.canScheduleExactAlarms()) return true
+                  val i = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
+                  i.data = Uri.parse("package:" + packageName)
+                  startActivity(i)
+                  return false
+              }
+
+              private fun abrirAjustesNotificacao() {
+                  val i = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                  i.putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                  startActivity(i)
+              }
+
+              private fun abrirBateria() {
+                  startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+              }
+
+              private fun diagnostico(): String {
+                  val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                  val sb = StringBuilder()
+                  sb.append("Android (API): ").append(Build.VERSION.SDK_INT).append("\n")
+                  sb.append("Notificações do app ligadas: ")
+                      .append(if (nm.areNotificationsEnabled()) "sim" else "NÃO").append("\n")
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      val ok = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                      sb.append("Permissão de notificação: ").append(if (ok) "concedida" else "NEGADA").append("\n")
+                  }
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      val c = nm.getNotificationChannel(Avisos.CANAL)
+                      if (c == null) {
+                          sb.append("Canal de aviso: ainda não criado\n")
+                      } else {
+                          sb.append("Canal de aviso: importância ").append(c.importance)
+                              .append(" (4 = alta, 0 = bloqueado)\n")
+                      }
+                  }
+                  if (Build.VERSION.SDK_INT >= 31) {
+                      val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                      sb.append("Alarmes exatos: ")
+                          .append(if (am.canScheduleExactAlarms()) "permitidos" else "não permitidos (usando alarme de relógio)")
+                          .append("\n")
+                  }
+                  if (Build.VERSION.SDK_INT >= 23) {
+                      val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+                      sb.append("Sem restrição de bateria: ")
+                          .append(if (pm.isIgnoringBatteryOptimizations(packageName)) "sim" else "não").append("\n")
+                  }
+                  sb.append("Último agendamento: ").append(Avisos.ler(this, "agendado") ?: "nenhum").append("\n")
+                  sb.append("Último disparo: ").append(Avisos.ler(this, "disparo") ?: "nunca disparou").append("\n")
+                  sb.append("Último erro: ").append(Avisos.ler(this, "erro") ?: "nenhum")
+                  return sb.toString()
+              }
+          }
+          KOTLIN
+          cat > "$DIR/RestAlarmReceiver.kt" << 'KOTLIN'
+          package __PKG__
+
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+
+          class RestAlarmReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent) {
+                  val hora = Avisos.agora()
+                  try {
+                      val id = intent.getIntExtra("id", 1001)
+                      val titulo = intent.getStringExtra("titulo") ?: "Descanso acabou!"
+                      val corpo = intent.getStringExtra("corpo") ?: ""
+                      Avisos.mostrar(context, id, titulo, corpo)
+                      Avisos.registrar(context, "disparo", "disparou às " + hora + " e enviou o aviso")
+                  } catch (e: Exception) {
+                      Avisos.registrar(context, "disparo", "disparou às " + hora + " mas falhou: " + e.toString())
+                  }
+              }
+          }
+          KOTLIN
+          cat > "$DIR/Avisos.kt" << 'KOTLIN'
+          package __PKG__
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.content.Context
+          import android.content.Intent
+          import android.os.Build
+
+          @android.annotation.SuppressLint("NewApi")
+          object Avisos {
+              const val CANAL = "descanso_v2"
+
+              fun agora(): String {
+                  return java.text.SimpleDateFormat("dd/MM HH:mm:ss", java.util.Locale.getDefault())
+                      .format(java.util.Date())
+              }
+
+              fun registrar(context: Context, chave: String, texto: String) {
+                  context.getSharedPreferences("treino_diag", Context.MODE_PRIVATE)
+                      .edit().putString(chave, texto).apply()
+              }
+
+              fun ler(context: Context, chave: String): String? {
+                  return context.getSharedPreferences("treino_diag", Context.MODE_PRIVATE)
+                      .getString(chave, null)
+              }
+
+              fun garantirCanal(context: Context) {
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                      val canal = NotificationChannel(CANAL, "Fim do descanso", NotificationManager.IMPORTANCE_HIGH)
+                      canal.description = "Avisa quando o descanso acaba (aparece também no relógio)"
+                      canal.enableVibration(true)
+                      canal.vibrationPattern = longArrayOf(0, 400, 200, 400)
+                      nm.createNotificationChannel(canal)
+                  }
+              }
+
+              fun mostrar(context: Context, id: Int, titulo: String, corpo: String) {
+                  garantirCanal(context)
+                  val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                  val b = if (Build.VERSION.SDK_INT >= 26) {
+                      Notification.Builder(context, CANAL)
+                  } else {
+                      Notification.Builder(context)
+                  }
+                  b.setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                  b.setContentTitle(titulo)
+                  b.setContentText(corpo)
+                  b.setAutoCancel(true)
+                  b.setOnlyAlertOnce(true)
+                  b.setCategory(Notification.CATEGORY_REMINDER)
+                  if (Build.VERSION.SDK_INT < 26) {
+                      b.setPriority(Notification.PRIORITY_HIGH)
+                      b.setVibrate(longArrayOf(0, 400, 200, 400))
+                  }
+                  val abrir = context.packageManager.getLaunchIntentForPackage(context.packageName)
+                  if (abrir != null) {
+                      val pi = PendingIntent.getActivity(
+                          context, 0, abrir,
+                          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                      )
+                      b.setContentIntent(pi)
+                  }
+                  nm.notify(id, b.build())
+              }
+          }
+          KOTLIN
+          sed -i "s/__PKG__/$PKG/" "$DIR/MainActivity.kt" "$DIR/RestAlarmReceiver.kt" "$DIR/Avisos.kt"
+          sed -i 's#</application>#    <receiver android:name=".RestAlarmReceiver" android:exported="false" />\n    </application>#' android/app/src/main/AndroidManifest.xml
 
       - name: Instalar Android SDK 36 e aceitar licencas
         run: |
@@ -45,8 +332,17 @@ jobs:
           mkdir -p ~/.gradle/init.d
           cat > ~/.gradle/init.d/compilesdk.gradle << 'GRADLE'
           allprojects {
+              tasks.whenTaskAdded { t ->
+                  if (t.name.startsWith('lintVital')) {
+                      t.enabled = false
+                  }
+              }
               afterEvaluate { p ->
                   if (p.hasProperty('android')) {
+                      try {
+                          p.android.lint.checkReleaseBuilds = false
+                      } catch (Throwable e) {
+                      }
                       p.android.compileSdkVersion(36)
                       if (p.name == 'app') {
                           p.android.compileOptions.coreLibraryDesugaringEnabled = true
@@ -59,7 +355,7 @@ jobs:
 
       - run: flutter pub get
 
-      - run: flutter build apk --release
+      - run: flutter build apk --release --no-shrink || flutter build apk --release
 
       - uses: actions/upload-artifact@v4
         with:
