@@ -530,6 +530,10 @@ String? grupoDe(String nomePt) {
 const String kModeloPadrao = 'gemini-2.5-flash';
 const String kGroqModeloPadrao = 'qwen/qwen3.8-27b';
 
+/// Chave da Groq embutida na hora de gerar o APK (segredo GROQ_API_KEY do GitHub).
+/// Fica vazia se o segredo não existir.
+const String kGroqEmbutida = String.fromEnvironment('GROQ_KEY');
+
 class AppState extends ChangeNotifier {
   List<Programa> programas = [];
   List<Sessao> historico = [];
@@ -548,7 +552,9 @@ class AppState extends ChangeNotifier {
   /// Treino guiado em andamento: {treinoId, i, feitas: {indiceExercicio: series}, quando}.
   Map<String, dynamic>? sessaoAtiva;
 
-  String get chaveAtiva => provedor == 'groq' ? groqKey : apiKey;
+  bool get groqEmbutida => kGroqEmbutida.isNotEmpty;
+  String get groqKeyEfetiva => groqEmbutida ? kGroqEmbutida : groqKey;
+  String get chaveAtiva => provedor == 'groq' ? groqKeyEfetiva : apiKey;
   String get nomeProvedor => provedor == 'groq' ? 'Groq' : 'Gemini';
 
   /// Todos os dias de treino de todos os programas.
@@ -1127,7 +1133,7 @@ Se houver vários dias de treino (A, B, C...), devolva um item da lista para cad
           Uri.parse('https://api.groq.com/openai/v1/chat/completions'),
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': 'Bearer ${appState.groqKey}',
+            'Authorization': 'Bearer ${appState.groqKeyEfetiva}',
           },
           body: jsonEncode({
             'model': appState.groqModelo,
@@ -2077,11 +2083,22 @@ class _ConfigScreenState extends State<ConfigScreen> {
               style: TextStyle(color: Colors.white54),
             ),
             const SizedBox(height: 12),
-            TextField(
-              controller: _chaveGroq,
-              obscureText: _ocultar,
-              decoration: _campoChave('Chave da Groq'),
-            ),
+            if (appState.groqEmbutida)
+              const ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.lock, color: Colors.cyanAccent),
+                title: Text('Chave da Groq já está no app'),
+                subtitle: Text(
+                  'Fica oculta e não precisa ser digitada.',
+                  style: TextStyle(color: Colors.white54),
+                ),
+              )
+            else
+              TextField(
+                controller: _chaveGroq,
+                obscureText: _ocultar,
+                decoration: _campoChave('Chave da Groq'),
+              ),
             const SizedBox(height: 12),
             TextField(
               controller: _modeloGroq,
