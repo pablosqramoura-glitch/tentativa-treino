@@ -238,6 +238,160 @@ class IaAviso implements Exception {
 
 const List<String> kTiposPrograma = ['Musculação', 'Calistenia', 'Corrida', 'Outro'];
 
+/// Equipamentos que o aluno pode marcar. OPCIONAL: lista vazia = sem filtro
+/// nenhum (o app se comporta exatamente como antes, usando só "Onde você treina").
+const List<String> kEquipamentos = [
+  'Barra',
+  'Halteres',
+  'Máquinas',
+  'Polia/Crossover',
+  'Banco',
+  'Barra fixa',
+  'Paralelas',
+  'Kettlebell',
+  'Elástico',
+  'Esteira/Bicicleta',
+  'Nenhum — só peso do corpo',
+];
+
+/// Perfil do aluno, usado para a IA montar o treino. Todos os campos são
+/// opcionais: perfil vazio não muda nada na geração.
+class PerfilUsuario {
+  double? alturaCm;
+  double? pesoKg;
+  String sexo;
+  int? idade;
+  String objetivo;
+  String nivel;
+
+  PerfilUsuario({
+    this.alturaCm,
+    this.pesoKg,
+    this.sexo = '',
+    this.idade,
+    this.objetivo = '',
+    this.nivel = '',
+  });
+
+  factory PerfilUsuario.vazio() => PerfilUsuario();
+
+  bool get preenchido =>
+      alturaCm != null || pesoKg != null || sexo.isNotEmpty || idade != null;
+
+  double? get imc {
+    final a = alturaCm;
+    final p = pesoKg;
+    if (a == null || p == null || a <= 0 || p <= 0) return null;
+    final m = a / 100;
+    return p / (m * m);
+  }
+
+  String get imcRotulo {
+    final v = imc;
+    if (v == null) return '';
+    final cat = v < 18.5
+        ? 'abaixo do peso'
+        : v < 25
+            ? 'peso saudável'
+            : v < 30
+                ? 'sobrepeso'
+                : 'obesidade';
+    return 'IMC ${v.toStringAsFixed(1)} ($cat)';
+  }
+
+  String descricaoParaIa() {
+    if (!preenchido && objetivo.isEmpty && nivel.isEmpty) return '';
+    final partes = <String>[];
+    if (alturaCm != null) partes.add('altura ${alturaCm!.toStringAsFixed(0)} cm');
+    if (pesoKg != null) partes.add('peso ${pesoKg!.toStringAsFixed(1)} kg');
+    if (sexo.isNotEmpty) partes.add('sexo $sexo');
+    if (idade != null) partes.add('idade $idade anos');
+    final imcTxt = imcRotulo;
+    if (imcTxt.isNotEmpty) partes.add(imcTxt);
+    if (objetivo.isNotEmpty) partes.add('objetivo $objetivo');
+    if (nivel.isNotEmpty) partes.add('nível $nivel');
+    return partes.join(', ');
+  }
+
+  factory PerfilUsuario.fromJson(Map<String, dynamic> j) => PerfilUsuario(
+        alturaCm: j['alturaCm'] == null ? null : paraDouble(j['alturaCm'], 0),
+        pesoKg: j['pesoKg'] == null ? null : paraDouble(j['pesoKg'], 0),
+        sexo: '${j['sexo'] ?? ''}',
+        idade: j['idade'] == null ? null : paraInt(j['idade'], 0),
+        objetivo: '${j['objetivo'] ?? ''}',
+        nivel: '${j['nivel'] ?? ''}',
+      );
+
+  Map<String, dynamic> toJson() => {
+        'alturaCm': alturaCm,
+        'pesoKg': pesoKg,
+        'sexo': sexo,
+        'idade': idade,
+        'objetivo': objetivo,
+        'nivel': nivel,
+      };
+}
+
+/// Equipamentos que um exercício exige, inferidos pelo nome (pt/en).
+/// Retorna vazio para exercícios de peso do corpo.
+Set<String> equipamentosNecessarios(String nomePt, [String? nomeEn]) {
+  final t = normalizar('$nomePt ${nomeEn ?? ''}');
+  final req = <String>{};
+  if (t.contains('barbell') || t.contains('barra') && !t.contains('barra fixa')) {
+    req.add('Barra');
+  }
+  if (t.contains('dumbbell') || t.contains('halter')) req.add('Halteres');
+  if (t.contains('machine') ||
+      t.contains('maquina') ||
+      t.contains('smith') ||
+      t.contains('leg press') ||
+      t.contains('cadeira') ||
+      t.contains('peck deck') ||
+      t.contains('hack squat') ||
+      t.contains('leg extension') ||
+      t.contains('leg curl')) {
+    req.add('Máquinas');
+  }
+  if (t.contains('cable') ||
+      t.contains('polia') ||
+      t.contains('pulley') ||
+      t.contains('crossover') ||
+      t.contains('face pull')) {
+    req.add('Polia/Crossover');
+  }
+  if (t.contains('pullup') ||
+      t.contains('chin up') ||
+      t.contains('barra fixa') ||
+      t.contains('hanging leg raise')) {
+    req.add('Barra fixa');
+  }
+  if (t.contains('dips') || t.contains('paralelas')) req.add('Paralelas');
+  if (t.contains('kettlebell')) req.add('Kettlebell');
+  if (t.contains('treadmill') ||
+      t.contains('esteira') ||
+      t.contains('bicicleta') ||
+      t.contains('elliptical') ||
+      t.contains('rowing')) {
+    req.add('Esteira/Bicicleta');
+  }
+  // Banco: só conta quando o nome fala de banco/supino sem ser barra/halter
+  // (esses já foram capturados acima); "bench" sozinho é apoio.
+  if (t.contains('bench') && !t.contains('bench press')) req.add('Banco');
+  return req;
+}
+
+/// true se o exercício pode ser feito com os equipamentos marcados.
+/// Lista vazia (ou sem marcação) = sem filtro: tudo é permitido.
+bool exercicioCompativel(String nomePt, String? nomeEn, List<String> equipamentos) {
+  if (equipamentos.isEmpty) return true;
+  if (equipamentos.contains('Nenhum — só peso do corpo')) {
+    return ehSemEquipamento(nomePt);
+  }
+  final req = equipamentosNecessarios(nomePt, nomeEn);
+  if (req.isEmpty) return true;
+  return req.every((e) => equipamentos.contains(e));
+}
+
 String rotuloCarga(double carga, String tipo) =>
     (carga == 0 && tipo != 'Musculação') ? 'Peso do corpo' : '${fmtCarga(carga)} kg';
 
@@ -552,6 +706,10 @@ class AppState extends ChangeNotifier {
   /// Treino guiado em andamento: {treinoId, i, feitas: {indiceExercicio: series}, quando}.
   Map<String, dynamic>? sessaoAtiva;
 
+  /// Perfil do aluno (opcional) e equipamentos marcados (opcional, vazio = sem filtro).
+  PerfilUsuario perfil = PerfilUsuario.vazio();
+  List<String> equipamentos = [];
+
   bool get groqEmbutida => kGroqEmbutida.isNotEmpty;
   String get groqKeyEfetiva => groqEmbutida ? kGroqEmbutida : groqKey;
   String get chaveAtiva => provedor == 'groq' ? groqKeyEfetiva : apiKey;
@@ -587,14 +745,51 @@ class AppState extends ChangeNotifier {
     groqModelo = (salvoGroq == null || salvoGroq == 'qwen/qwen3.6-27b')
         ? kGroqModeloPadrao
         : salvoGroq;
+    // Perfil e equipamentos (opcionais): erro de leitura não apaga nada.
     try {
-      final novo = p.getString('programas_v3');
-      if (novo != null) {
-        programas = (jsonDecode(novo) as List)
+      final pj = p.getString('perfil_v1');
+      if (pj != null) {
+        perfil = PerfilUsuario.fromJson(
+            Map<String, dynamic>.from(jsonDecode(pj) as Map));
+      }
+    } catch (_) {}
+    try {
+      final eq = p.getString('equipamentos_v1');
+      if (eq != null) {
+        equipamentos =
+            (jsonDecode(eq) as List).map((e) => '$e').toList();
+      }
+    } catch (_) {}
+    // Programas: decodifica o principal; se CORROMPIDO (exceção), tenta o
+    // backup automático antes de começar vazio. Uma lista vazia válida ('[]',
+    // ex.: usuário excluiu tudo) NÃO restaura o backup.
+    List<Programa>? prog;
+    final progTexto = p.getString('programas_v3');
+    if (progTexto != null) {
+      try {
+        prog = (jsonDecode(progTexto) as List)
             .map((e) => Programa.fromJson(Map<String, dynamic>.from(e as Map)))
             .toList();
-      } else {
-        // migração: lista antiga de dias vira um único treino
+      } catch (_) {
+        prog = null; // corrompido -> tenta o backup abaixo
+      }
+    }
+    if (prog == null && progTexto != null) {
+      final bak = p.getString('programas_v3_backup');
+      if (bak != null) {
+        try {
+          prog = (jsonDecode(bak) as List)
+              .map((e) =>
+                  Programa.fromJson(Map<String, dynamic>.from(e as Map)))
+              .toList();
+        } catch (_) {}
+      }
+    }
+    if (prog != null) {
+      programas = prog;
+    } else if (progTexto == null) {
+      // migração: lista antiga de dias vira um único treino
+      try {
         final antigo = p.getString('treinos_v2');
         if (antigo != null) {
           final dias = (jsonDecode(antigo) as List)
@@ -604,25 +799,144 @@ class AppState extends ChangeNotifier {
             programas = [Programa(id: novoId(), nome: 'Meu treino', dias: dias)];
           }
         }
-      }
-      final h = p.getString('historico_v2');
-      if (h != null) {
-        historico = (jsonDecode(h) as List)
+      } catch (_) {}
+    }
+    // Histórico: mesmo esquema (principal -> backup -> vazio).
+    List<Sessao>? hist;
+    final histTexto = p.getString('historico_v2');
+    if (histTexto != null) {
+      try {
+        hist = (jsonDecode(histTexto) as List)
             .map((e) => Sessao.fromJson(Map<String, dynamic>.from(e as Map)))
             .toList();
+      } catch (_) {
+        hist = null;
       }
-    } catch (_) {
-      // dados corrompidos: começa vazio
     }
+    if (hist == null && histTexto != null) {
+      final bak = p.getString('historico_v2_backup');
+      if (bak != null) {
+        try {
+          hist = (jsonDecode(bak) as List)
+              .map((e) => Sessao.fromJson(Map<String, dynamic>.from(e as Map)))
+              .toList();
+        } catch (_) {}
+      }
+    }
+    if (hist != null) historico = hist;
     notifyListeners();
   }
 
-  Future<void> salvar() async {
+  Future<void> salvar({bool preservarBackup = false}) async {
     final p = await SharedPreferences.getInstance();
-    await p.setString(
-        'programas_v3', jsonEncode(programas.map((x) => x.toJson()).toList()));
-    await p.setString(
-        'historico_v2', jsonEncode(historico.map((s) => s.toJson()).toList()));
+    final progJson =
+        jsonEncode(programas.map((x) => x.toJson()).toList());
+    final histJson =
+        jsonEncode(historico.map((s) => s.toJson()).toList());
+    if (!preservarBackup) {
+      // Rotaciona o backup: o dado principal atual (se válido e não vazio)
+      // vira o backup antes de ser substituído. Assim, apagar tudo de
+      // propósito não destrói o backup, e um dado novo vazio nunca o sobrescreve.
+      final antigoProg = p.getString('programas_v3');
+      if (antigoProg != null) {
+        try {
+          final dec = jsonDecode(antigoProg);
+          if (dec is List && dec.isNotEmpty) {
+            await p.setString('programas_v3_backup', antigoProg);
+          }
+        } catch (_) {}
+      }
+      final antigoHist = p.getString('historico_v2');
+      if (antigoHist != null) {
+        try {
+          final dec = jsonDecode(antigoHist);
+          if (dec is List && dec.isNotEmpty) {
+            await p.setString('historico_v2_backup', antigoHist);
+          }
+        } catch (_) {}
+      }
+      // Primeira cópia de segurança: se ainda não há backup, guarda o novo.
+      if (p.getString('programas_v3_backup') == null && programas.isNotEmpty) {
+        await p.setString('programas_v3_backup', progJson);
+      }
+      if (p.getString('historico_v2_backup') == null && historico.isNotEmpty) {
+        await p.setString('historico_v2_backup', histJson);
+      }
+    }
+    await p.setString('programas_v3', progJson);
+    await p.setString('historico_v2', histJson);
+    notifyListeners();
+  }
+
+  /// Descrição do backup automático (para a tela de Configurações).
+  Future<String> infoBackup() async {
+    final p = await SharedPreferences.getInstance();
+    int nProg = 0, nDias = 0, nHist = 0;
+    try {
+      final bak = p.getString('programas_v3_backup');
+      if (bak != null) {
+        final lista = (jsonDecode(bak) as List)
+            .map((e) => Programa.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+        nProg = lista.length;
+        nDias = lista.fold<int>(0, (a, pr) => a + pr.dias.length);
+      }
+    } catch (_) {}
+    try {
+      final bak = p.getString('historico_v2_backup');
+      if (bak != null) {
+        nHist = (jsonDecode(bak) as List).length;
+      }
+    } catch (_) {}
+    if (nProg == 0 && nHist == 0) {
+      return 'Nenhum backup automático ainda. Ele é criado sozinho sempre que você salva um treino.';
+    }
+    return 'Backup automático: $nProg treino(s), $nDias dia(s), $nHist sessão(ões) no histórico.';
+  }
+
+  Future<bool> temBackupAutomatico() async {
+    final p = await SharedPreferences.getInstance();
+    return p.getString('programas_v3_backup') != null ||
+        p.getString('historico_v2_backup') != null;
+  }
+
+  /// Restaura programas/histórico do backup automático, sem destruir o backup.
+  Future<bool> restaurarBackupAutomatico() async {
+    final p = await SharedPreferences.getInstance();
+    var ok = false;
+    try {
+      final bak = p.getString('programas_v3_backup');
+      if (bak != null) {
+        programas = (jsonDecode(bak) as List)
+            .map((e) => Programa.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+        ok = true;
+      }
+    } catch (_) {}
+    try {
+      final bak = p.getString('historico_v2_backup');
+      if (bak != null) {
+        historico = (jsonDecode(bak) as List)
+            .map((e) => Sessao.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+        ok = true;
+      }
+    } catch (_) {}
+    if (ok) await salvar(preservarBackup: true);
+    return ok;
+  }
+
+  Future<void> salvarPerfil(PerfilUsuario novo) async {
+    perfil = novo;
+    final p = await SharedPreferences.getInstance();
+    await p.setString('perfil_v1', jsonEncode(novo.toJson()));
+    notifyListeners();
+  }
+
+  Future<void> salvarEquipamentos(List<String> novos) async {
+    equipamentos = List.of(novos);
+    final p = await SharedPreferences.getInstance();
+    await p.setString('equipamentos_v1', jsonEncode(novos));
     notifyListeners();
   }
 
@@ -920,9 +1234,19 @@ class _ExercicioImagemState extends State<ExercicioImagem> {
         ),
       );
     }
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(12),
-      child: SizedBox(height: widget.altura, width: widget.largura, child: conteudo),
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0.0, end: 1.0),
+      duration: const Duration(milliseconds: 350),
+      curve: Curves.easeOutCubic,
+      builder: (context, v, child) => Opacity(
+        opacity: v,
+        child: Transform.scale(scale: 0.96 + 0.04 * v, child: child),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child:
+            SizedBox(height: widget.altura, width: widget.largura, child: conteudo),
+      ),
     );
   }
 }
@@ -1214,12 +1538,18 @@ Se houver vários dias de treino (A, B, C...), devolva um item da lista para cad
     required String local,
     required int minutos,
     String observacoes = '',
+    PerfilUsuario? perfil,
+    List<String>? equipamentos,
   }) async {
     final obs = observacoes.trim().isEmpty ? 'nenhuma' : observacoes.trim();
+    // Equipamentos são OPCIONAIS: lista vazia/nula = sem filtro, como antes.
+    final equip = equipamentos ?? const <String>[];
+    final soPesoCorpo = equip.contains('Nenhum — só peso do corpo');
+    final perfilTxt = perfil?.descricaoParaIa() ?? '';
     final tipo = modalidade == 'Calistenia'
         ? 'calistenia'
         : (modalidade == 'Corrida' ? 'corrida' : 'musculacao');
-    final semEquip = local.startsWith('Sem equipamentos');
+    final semEquip = local.startsWith('Sem equipamentos') || soPesoCorpo;
     String descTipo;
     String regrasTipo;
     List<String>? grupos;
@@ -1254,7 +1584,7 @@ Você é um personal trainer experiente. Monte um plano de treino com estas info
 - Nível: $nivel
 - Dias de treino por semana: $dias (gere exatamente $dias itens: Treino A, B, C...)
 - Local/equipamento: $local
-${semEquip ? '- IMPORTANTE: o aluno NÃO tem nenhum equipamento. Use somente exercícios com o peso do corpo (pode usar cadeira, parede, degrau ou mochila). Não use barras, halteres nem máquinas.\n' : ''}- Duração aproximada de cada treino: $minutos minutos
+${perfilTxt.isNotEmpty ? '- Perfil do aluno: $perfilTxt\n' : ''}${equip.isNotEmpty && !soPesoCorpo ? '- Equipamentos disponíveis: ${equip.join(', ')}. NÃO use exercícios que exijam equipamentos fora dessa lista.\n' : ''}${semEquip ? '- IMPORTANTE: o aluno NÃO tem nenhum equipamento. Use somente exercícios com o peso do corpo (pode usar cadeira, parede, degrau ou mochila). Não use barras, halteres nem máquinas.\n' : ''}- Duração aproximada de cada treino: $minutos minutos
 - Observações do aluno: $obs
 
 Responda SOMENTE com JSON (lista), sem texto extra, neste formato:
@@ -1269,6 +1599,7 @@ Regras:
 $regrasTipo
 - Distribua o esforço de forma equilibrada na semana, com descanso entre treinos parecidos.
 - Respeite as observações do aluno (lesões, preferências).
+- Adapte o volume e a intensidade ao perfil e ao nível do aluno; não prescreva cargas ou volumes além do nível informado.
 
 Biblioteca:
 ${_listaBiblioteca(grupos: grupos)}
@@ -1339,10 +1670,14 @@ Escreva em português.
     required Treino dia,
     required Exercicio ex,
     required bool semEquip,
+    List<String>? equipamentos,
   }) async {
+    final equip = equipamentos ?? const <String>[];
     final regra = semEquip
         ? 'Use SOMENTE exercícios sem equipamento (peso do corpo; pode usar cadeira, parede, degrau ou mochila).'
-        : 'Pode usar equipamentos de academia, halteres e máquinas.';
+        : equip.isNotEmpty && !equip.contains('Nenhum — só peso do corpo')
+            ? 'Use SOMENTE exercícios que possam ser feitos com estes equipamentos: ${equip.join(', ')}. Não sugira exercícios que exijam outros equipamentos.'
+            : 'Pode usar equipamentos de academia, halteres e máquinas.';
     final grupos = dia.grupos.isEmpty ? 'não informados' : dia.grupos.join(', ');
     final prompt = '''
 Você é um personal trainer experiente. O aluno quer TROCAR o exercício "${ex.nome}" (${ex.series} x ${ex.repeticoes}) do treino "${dia.dia}" (grupos: $grupos).
@@ -1358,7 +1693,11 @@ ${_listaBiblioteca()}
 ''';
     final r = _exerciciosDeJson(await _gerar(prompt));
     final atual = ex.nome.toLowerCase().trim();
-    return r.where((e) => e.nome.toLowerCase().trim() != atual).toList();
+    // Filtro local (opcional): só filtra quando há equipamentos marcados.
+    return r
+        .where((e) => e.nome.toLowerCase().trim() != atual)
+        .where((e) => exercicioCompativel(e.nome, e.nomeEn, equip))
+        .toList();
   }
 
   /// Converte um dia inteiro para a versão sem equipamentos (ou com equipamentos).
@@ -1392,6 +1731,24 @@ ${_listaBiblioteca()}
 }
 
 const Color kFundoCard = Color(0xFF1E1E1E);
+
+/// Animação de entrada (fade + deslize) para cards, com stagger simples por índice.
+Widget entradaAnimada({required int indice, required Widget filho}) {
+  final atraso = (indice * 60).clamp(0, 300);
+  return TweenAnimationBuilder<double>(
+    tween: Tween(begin: 0.0, end: 1.0),
+    duration: Duration(milliseconds: 320 + atraso),
+    curve: Curves.easeOutCubic,
+    builder: (context, v, child) => Opacity(
+      opacity: v,
+      child: Transform.translate(
+        offset: Offset(0, (1 - v) * 14),
+        child: child,
+      ),
+    ),
+    child: filho,
+  );
+}
 
 void aviso(BuildContext context, String texto) {
   if (!context.mounted) return;
@@ -1632,6 +1989,8 @@ class BarraDescanso extends StatelessWidget {
   final int total;
   final VoidCallback onMais;
   final VoidCallback onFechar;
+  final VoidCallback? onPausar;
+  final bool pausado;
   final bool comSafeArea;
 
   const BarraDescanso({
@@ -1641,6 +2000,8 @@ class BarraDescanso extends StatelessWidget {
     required this.total,
     required this.onMais,
     required this.onFechar,
+    this.onPausar,
+    this.pausado = false,
     this.comSafeArea = true,
   });
 
@@ -1651,8 +2012,11 @@ class BarraDescanso extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         Text('Descanso • $nome', style: const TextStyle(color: Colors.white54)),
+        if (pausado)
+          const Text('Pausado — o relógio não vai vibrar agora',
+              style: TextStyle(color: Colors.amber)),
         Text(
-          acabou ? 'Bora!' : '$restante s',
+          acabou ? 'Bora!' : (pausado ? '$restante s (pausado)' : '$restante s'),
           style: const TextStyle(
               fontSize: 40, fontWeight: FontWeight.bold, color: Colors.cyanAccent),
         ),
@@ -1665,6 +2029,12 @@ class BarraDescanso extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
           children: [
             TextButton(onPressed: onMais, child: const Text('+15s')),
+            if (onPausar != null)
+              TextButton(
+                onPressed: onPausar,
+                child: Text(pausado ? 'Retomar' : 'Pausar',
+                    style: const TextStyle(color: Colors.amber)),
+              ),
             TextButton(
               onPressed: onFechar,
               child: Text(acabou ? 'Fechar' : 'Pular',
@@ -1724,9 +2094,24 @@ class Notificacoes {
     }
   }
 
-  static Future<bool> agendarFimDescanso(int segundos, String exercicio) {
+  /// Aviso de fim de descanso com contexto para o relógio: qual exercício,
+  /// em qual série e qual é o próximo. O Kotlin (workflow) mostra isso na
+  /// notificação espelhada no Watch, com vibração forte e ação Pausar.
+  static Future<bool> agendarFimDescanso(
+    int segundos,
+    String exercicio, {
+    int serieAtual = 0,
+    int serieTotal = 0,
+    String? proximoExercicio,
+  }) {
     if (!appState.avisosAtivos) return Future.value(false);
-    return _agendar(segundos, 'Descanso acabou!', 'Hora de voltar: $exercicio');
+    final serieTxt =
+        serieTotal > 0 ? 'Série $serieAtual de $serieTotal • ' : '';
+    final proxTxt = proximoExercicio == null || proximoExercicio.isEmpty
+        ? ''
+        : ' Próximo: $proximoExercicio.';
+    return _agendar(segundos, 'Descanso acabou! • $exercicio',
+        'Hora de voltar: $serieTxt$exercicio.$proxTxt');
   }
 
   static Future<void> cancelarDescanso() async {
@@ -1755,9 +2140,20 @@ class Notificacoes {
   }
 
   /// Reforço: quando o cronômetro chega a zero com o app aberto, avisa na hora.
-  static Future<void> avisarFimAgora(String exercicio) async {
+  static Future<void> avisarFimAgora(
+    String exercicio, {
+    int serieAtual = 0,
+    int serieTotal = 0,
+    String? proximoExercicio,
+  }) async {
     if (!appState.avisosAtivos) return;
-    await notificarAgora('Descanso acabou!', 'Hora de voltar: $exercicio');
+    final serieTxt =
+        serieTotal > 0 ? 'Série $serieAtual de $serieTotal • ' : '';
+    final proxTxt = proximoExercicio == null || proximoExercicio.isEmpty
+        ? ''
+        : ' Próximo: $proximoExercicio.';
+    await notificarAgora('Descanso acabou! • $exercicio',
+        'Hora de voltar: $serieTxt$exercicio.$proxTxt');
   }
 
   static Future<String> diagnostico() async {
@@ -1833,7 +2229,13 @@ class _CorpoPainter extends CustomPainter {
   final List<_Regiao> regioes;
   final Set<String> selecionados;
 
-  _CorpoPainter(this.regioes, this.selecionados);
+  /// 0..1, vai e volta: dá o "pulso" (brilho) no músculo selecionado.
+  final double pulso;
+
+  /// Grupo tocado por último: ganha contorno branco mais forte (flash do toque).
+  final String? tocado;
+
+  _CorpoPainter(this.regioes, this.selecionados, {this.pulso = 0, this.tocado});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1858,15 +2260,38 @@ class _CorpoPainter extends CustomPainter {
 
     for (final r in regioes) {
       final ativo = selecionados.contains(r.grupo);
+      final corAtiva = Color.lerp(
+          Colors.cyanAccent, Colors.white, ativo ? pulso * 0.35 : 0)!;
       canvas.drawPath(
-          r.path, Paint()..color = ativo ? Colors.cyanAccent : const Color(0xFF4A4A4A));
+          r.path,
+          Paint()
+            ..color = ativo ? corAtiva : const Color(0xFF4A4A4A));
       canvas.drawPath(
         r.path,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.2
+          ..strokeWidth = ativo ? 1.2 + pulso * 2.0 : 1.2
           ..color = ativo ? Colors.white : const Color(0xFF1A1A1A),
       );
+      // Brilho do pulso: contorno ciano que "respira" sobre o músculo ativo.
+      if (ativo) {
+        canvas.drawPath(
+          r.path,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.0 + pulso * 3.0
+            ..color = Colors.cyanAccent.withValues(alpha: 0.25 + pulso * 0.45),
+        );
+      }
+      if (tocado == r.grupo) {
+        canvas.drawPath(
+          r.path,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.5
+            ..color = Colors.white,
+        );
+      }
     }
   }
 
@@ -1875,7 +2300,8 @@ class _CorpoPainter extends CustomPainter {
 }
 
 /// Corpo (frente e costas) em que se toca na parte desejada.
-class CorpoInterativo extends StatelessWidget {
+/// O músculo selecionado "pulsa" (brilho cíclico) e o toque acende o músculo.
+class CorpoInterativo extends StatefulWidget {
   final Set<String> selecionados;
   final void Function(String grupo) aoTocar;
 
@@ -1885,7 +2311,31 @@ class CorpoInterativo extends StatelessWidget {
     required this.aoTocar,
   });
 
-  Widget _figura(String titulo, bool frente) {
+  @override
+  State<CorpoInterativo> createState() => _CorpoInterativoState();
+}
+
+class _CorpoInterativoState extends State<CorpoInterativo>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulso;
+  String? _tocado;
+
+  @override
+  void initState() {
+    super.initState();
+    _pulso = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    )..repeat(reverse: true);
+  }
+
+  @override
+  void dispose() {
+    _pulso.dispose();
+    super.dispose();
+  }
+
+  Widget _figura(String titulo, bool frente, double pulso) {
     return Column(
       children: [
         Text(titulo, style: const TextStyle(color: Colors.white54)),
@@ -1902,14 +2352,16 @@ class CorpoInterativo extends StatelessWidget {
                 onTapUp: (d) {
                   for (final r in regioes.reversed) {
                     if (r.path.contains(d.localPosition)) {
-                      aoTocar(r.grupo);
+                      setState(() => _tocado = r.grupo);
+                      widget.aoTocar(r.grupo);
                       return;
                     }
                   }
                 },
                 child: CustomPaint(
                   size: tamanho,
-                  painter: _CorpoPainter(regioes, selecionados),
+                  painter: _CorpoPainter(regioes, widget.selecionados,
+                      pulso: pulso, tocado: _tocado),
                 ),
               );
             },
@@ -1921,12 +2373,15 @@ class CorpoInterativo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-      children: [
-        _figura('Frente', true),
-        _figura('Costas', false),
-      ],
+    return AnimatedBuilder(
+      animation: _pulso,
+      builder: (context, _) => Row(
+        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        children: [
+          _figura('Frente', true, _pulso.value),
+          _figura('Costas', false, _pulso.value),
+        ],
+      ),
     );
   }
 }
@@ -1965,6 +2420,203 @@ class SeletorCorpo extends StatelessWidget {
           }).toList(),
         ),
       ],
+    );
+  }
+}
+
+/// Perfil do aluno + equipamentos (tudo OPCIONAL).
+/// Se nada for preenchido/marcado, a geração com IA funciona exatamente como antes.
+class PerfilScreen extends StatefulWidget {
+  const PerfilScreen({super.key});
+
+  @override
+  State<PerfilScreen> createState() => _PerfilScreenState();
+}
+
+class _PerfilScreenState extends State<PerfilScreen> {
+  late final TextEditingController _altura;
+  late final TextEditingController _peso;
+  late final TextEditingController _idade;
+  late String _sexo;
+  late String _objetivo;
+  late String _nivel;
+  late Set<String> _equipamentos;
+
+  @override
+  void initState() {
+    super.initState();
+    final pf = appState.perfil;
+    _altura = TextEditingController(
+        text: pf.alturaCm == null ? '' : pf.alturaCm!.toStringAsFixed(0));
+    _peso = TextEditingController(
+        text: pf.pesoKg == null ? '' : fmtCarga(pf.pesoKg!));
+    _idade = TextEditingController(
+        text: pf.idade == null ? '' : '${pf.idade}');
+    _sexo = pf.sexo;
+    _objetivo = pf.objetivo.isEmpty ? 'Hipertrofia' : pf.objetivo;
+    _nivel = pf.nivel.isEmpty ? 'Iniciante' : pf.nivel;
+    _equipamentos = {...appState.equipamentos};
+  }
+
+  @override
+  void dispose() {
+    _altura.dispose();
+    _peso.dispose();
+    _idade.dispose();
+    super.dispose();
+  }
+
+  double? get _imc {
+    final a = double.tryParse(_altura.text.replaceAll(',', '.'));
+    final pe = double.tryParse(_peso.text.replaceAll(',', '.'));
+    if (a == null || pe == null || a <= 0 || pe <= 0) return null;
+    final m = a / 100;
+    return pe / (m * m);
+  }
+
+  String get _imcRotulo {
+    final v = _imc;
+    if (v == null) return '';
+    final cat = v < 18.5
+        ? 'abaixo do peso'
+        : v < 25
+            ? 'peso saudável'
+            : v < 30
+                ? 'sobrepeso'
+                : 'obesidade';
+    return 'IMC ${v.toStringAsFixed(1)} ($cat)';
+  }
+
+  Widget _chips(String titulo, List<String> opcoes, String atual,
+      void Function(String) aoMudar) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(titulo, style: const TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: opcoes
+                .map<Widget>((o) => ChoiceChip(
+                      label: Text(o),
+                      selected: o == atual,
+                      onSelected: (_) => setState(() => aoMudar(o)),
+                    ))
+                .toList(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _salvar() async {
+    final altura = double.tryParse(_altura.text.replaceAll(',', '.'));
+    final peso = double.tryParse(_peso.text.replaceAll(',', '.'));
+    final idade = int.tryParse(_idade.text.trim());
+    final pf = PerfilUsuario(
+      alturaCm: (altura != null && altura > 0) ? altura : null,
+      pesoKg: (peso != null && peso > 0) ? peso : null,
+      sexo: _sexo,
+      idade: (idade != null && idade > 0) ? idade : null,
+      objetivo: _objetivo,
+      nivel: _nivel,
+    );
+    await appState.salvarPerfil(pf);
+    await appState.salvarEquipamentos(_equipamentos.toList());
+    if (!mounted) return;
+    aviso(context, 'Perfil salvo! A IA vai usar esses dados no próximo treino gerado.');
+    Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final imcTxt = _imcRotulo;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Meu perfil')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text(
+            'Tudo aqui é opcional. Se não preencher nada, nada muda: o treino com IA continua usando só as opções da tela "Gerar com IA".',
+            style: TextStyle(color: Colors.white54),
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            controller: _altura,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(labelText: 'Altura (cm)'),
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _peso,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(labelText: 'Peso (kg)'),
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _idade,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(labelText: 'Idade (anos)'),
+          ),
+          const SizedBox(height: 16),
+          if (imcTxt.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 16),
+              child: Chip(
+                label: Text(imcTxt,
+                    style: const TextStyle(
+                        color: Colors.black, fontWeight: FontWeight.bold)),
+                backgroundColor: Colors.cyanAccent,
+              ),
+            ),
+          _chips('Sexo', ['Feminino', 'Masculino', 'Outro'], _sexo,
+              (v) => _sexo = v),
+          _chips(
+              'Objetivo',
+              ['Hipertrofia', 'Emagrecimento', 'Força', 'Condicionamento'],
+              _objetivo,
+              (v) => _objetivo = v),
+          _chips('Nível', ['Iniciante', 'Intermediário', 'Avançado'], _nivel,
+              (v) => _nivel = v),
+          const Text('Equipamentos que você tem',
+              style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 4),
+          const Text(
+            'Opcional — se não marcar nada, nada muda. Só filtra/restringe a IA quando você marcar pelo menos um item.',
+            style: TextStyle(color: Colors.white54),
+          ),
+          const SizedBox(height: 8),
+          ...kEquipamentos.map<Widget>((e) => CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(e),
+                value: _equipamentos.contains(e),
+                onChanged: (v) => setState(() {
+                  if (v == true) {
+                    if (e == 'Nenhum — só peso do corpo') {
+                      _equipamentos = {e};
+                    } else {
+                      _equipamentos.remove('Nenhum — só peso do corpo');
+                      _equipamentos.add(e);
+                    }
+                  } else {
+                    _equipamentos.remove(e);
+                  }
+                }),
+              )),
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            onPressed: _salvar,
+            icon: const Icon(Icons.save),
+            label: const Text('Salvar perfil'),
+            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -2025,6 +2677,44 @@ class _ConfigScreenState extends State<ConfigScreen> {
     if (mounted) {
       aviso(context,
           'Backup copiado! Cole em um bloco de notas ou mande para você mesmo.');
+    }
+  }
+
+  Future<void> _verBackupAutomatico() async {
+    final info = await appState.infoBackup();
+    if (!mounted) return;
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: kFundoCard,
+        title: const Text('Backup automático'),
+        content: Text(info),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Fechar'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _restaurarBackupAutomatico() async {
+    final tem = await appState.temBackupAutomatico();
+    if (!mounted) return;
+    if (!tem) {
+      aviso(context, 'Nenhum backup automático ainda.');
+      return;
+    }
+    final ok = await confirmar(context, 'Restaurar backup automático',
+        'Isso substitui seus treinos e histórico atuais pelo backup automático.');
+    if (!ok) return;
+    final restaurou = await appState.restaurarBackupAutomatico();
+    if (mounted) {
+      aviso(context, restaurou
+          ? 'Backup automático restaurado!'
+          : 'Não consegui restaurar o backup automático.');
+      setState(() {});
     }
   }
 
@@ -2264,6 +2954,18 @@ class _ConfigScreenState extends State<ConfigScreen> {
             onPressed: _restaurarBackup,
             icon: const Icon(Icons.paste),
             label: const Text('Restaurar backup'),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: _verBackupAutomatico,
+            icon: const Icon(Icons.backup),
+            label: const Text('Verificar backup automático'),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: _restaurarBackupAutomatico,
+            icon: const Icon(Icons.restore),
+            label: const Text('Restaurar backup automático'),
           ),
         ],
       ),
@@ -2519,6 +3221,10 @@ class _TreinoScreenState extends State<TreinoScreen> {
   int _restante = 0;
   String _nomeDescanso = '';
   bool _carregando = false;
+  bool _descansoPausado = false;
+  int _serieAtualDescanso = 0;
+  int _serieTotalDescanso = 0;
+  String? _proximoDescanso;
 
   Treino? get _treino {
     for (final t in appState.todosTreinos) {
@@ -2536,7 +3242,8 @@ class _TreinoScreenState extends State<TreinoScreen> {
 
   // ---------- Descanso ----------
 
-  void _iniciarDescanso(int segundos, String nome) {
+  void _iniciarDescanso(int segundos, String nome,
+      {int serieAtual = 0, int serieTotal = 0, String? proximo}) {
     _timer?.cancel();
     if (segundos <= 0) {
       setState(() {
@@ -2549,8 +3256,13 @@ class _TreinoScreenState extends State<TreinoScreen> {
       _total = segundos;
       _restante = segundos;
       _nomeDescanso = nome;
+      _descansoPausado = false;
+      _serieAtualDescanso = serieAtual;
+      _serieTotalDescanso = serieTotal;
+      _proximoDescanso = proximo;
     });
-    Notificacoes.agendarFimDescanso(segundos, nome);
+    Notificacoes.agendarFimDescanso(segundos, nome,
+        serieAtual: serieAtual, serieTotal: serieTotal, proximoExercicio: proximo);
     _timer = Timer.periodic(const Duration(seconds: 1), (t) {
       if (!mounted) {
         t.cancel();
@@ -2559,12 +3271,31 @@ class _TreinoScreenState extends State<TreinoScreen> {
       if (_restante <= 1) {
         t.cancel();
         HapticFeedback.heavyImpact();
-        Notificacoes.avisarFimAgora(_nomeDescanso);
+        Notificacoes.avisarFimAgora(_nomeDescanso,
+            serieAtual: _serieAtualDescanso,
+            serieTotal: _serieTotalDescanso,
+            proximoExercicio: _proximoDescanso);
         setState(() => _restante = 0);
       } else {
         setState(() => _restante--);
       }
     });
+  }
+
+  /// Pausa o descanso: para o timer em tela e cancela o alarme nativo, de
+  /// forma que o relógio não vibra. Retomar recria o descanso restante.
+  void _alternarPausaDescanso() {
+    if (_total <= 0) return;
+    if (_descansoPausado) {
+      _iniciarDescanso(_restante, _nomeDescanso,
+          serieAtual: _serieAtualDescanso,
+          serieTotal: _serieTotalDescanso,
+          proximo: _proximoDescanso);
+    } else {
+      _timer?.cancel();
+      Notificacoes.cancelarDescanso();
+      setState(() => _descansoPausado = true);
+    }
   }
 
   void _fecharDescanso() {
@@ -2574,6 +3305,7 @@ class _TreinoScreenState extends State<TreinoScreen> {
     setState(() {
       _total = 0;
       _restante = 0;
+      _descansoPausado = false;
     });
   }
 
@@ -2585,7 +3317,14 @@ class _TreinoScreenState extends State<TreinoScreen> {
       setState(() => _feitas[ex] = i);
     } else {
       setState(() => _feitas[ex] = i + 1);
-      _iniciarDescanso(ex.descanso, ex.nome);
+      final t = _treino;
+      final idx = t == null ? -1 : t.exercicios.indexOf(ex);
+      _iniciarDescanso(ex.descanso, ex.nome,
+          serieAtual: i + 1,
+          serieTotal: ex.series,
+          proximo: (t != null && idx >= 0 && idx + 1 < t.exercicios.length)
+              ? t.exercicios[idx + 1].nome
+              : null);
     }
   }
 
@@ -3105,7 +3844,8 @@ class _TreinoScreenState extends State<TreinoScreen> {
                     textAlign: TextAlign.center,
                   ),
                 ),
-              ...t.exercicios.map<Widget>((ex) => _cartaoExercicio(t, ex)),
+              ...t.exercicios.asMap().entries.map<Widget>((e) =>
+                  entradaAnimada(indice: e.key, filho: _cartaoExercicio(t, e.value))),
               if (t.exercicios.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 OutlinedButton.icon(
@@ -3126,8 +3866,13 @@ class _TreinoScreenState extends State<TreinoScreen> {
                   nome: _nomeDescanso,
                   restante: _restante,
                   total: _total,
-                  onMais: () => _iniciarDescanso(_restante + 15, _nomeDescanso),
+                  onMais: () => _iniciarDescanso(_restante + 15, _nomeDescanso,
+                      serieAtual: _serieAtualDescanso,
+                      serieTotal: _serieTotalDescanso,
+                      proximo: _proximoDescanso),
                   onFechar: _fecharDescanso,
+                  onPausar: _alternarPausaDescanso,
+                  pausado: _descansoPausado,
                 )
               : null,
         );
@@ -3151,6 +3896,10 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
   int _total = 0;
   int _restante = 0;
   String _nomeDescanso = '';
+  bool _descansoPausado = false;
+  int _serieAtualDescanso = 0;
+  int _serieTotalDescanso = 0;
+  String? _proximoDescanso;
 
   @override
   void initState() {
@@ -3215,7 +3964,8 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
 
   // ---------- Descanso ----------
 
-  void _iniciarDescanso(int segundos, String nome) {
+  void _iniciarDescanso(int segundos, String nome,
+      {int serieAtual = 0, int serieTotal = 0, String? proximo}) {
     _timer?.cancel();
     if (segundos <= 0) {
       setState(() {
@@ -3228,8 +3978,13 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
       _total = segundos;
       _restante = segundos;
       _nomeDescanso = nome;
+      _descansoPausado = false;
+      _serieAtualDescanso = serieAtual;
+      _serieTotalDescanso = serieTotal;
+      _proximoDescanso = proximo;
     });
-    Notificacoes.agendarFimDescanso(segundos, nome);
+    Notificacoes.agendarFimDescanso(segundos, nome,
+        serieAtual: serieAtual, serieTotal: serieTotal, proximoExercicio: proximo);
     _timer = Timer.periodic(const Duration(seconds: 1), (t) {
       if (!mounted) {
         t.cancel();
@@ -3238,12 +3993,31 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
       if (_restante <= 1) {
         t.cancel();
         HapticFeedback.heavyImpact();
-        Notificacoes.avisarFimAgora(_nomeDescanso);
+        Notificacoes.avisarFimAgora(_nomeDescanso,
+            serieAtual: _serieAtualDescanso,
+            serieTotal: _serieTotalDescanso,
+            proximoExercicio: _proximoDescanso);
         setState(() => _restante = 0);
       } else {
         setState(() => _restante--);
       }
     });
+  }
+
+  /// Pausa o descanso: para o timer em tela e cancela o alarme nativo, de
+  /// forma que o relógio não vibra. Retomar recria o descanso restante.
+  void _alternarPausaDescanso() {
+    if (_total <= 0) return;
+    if (_descansoPausado) {
+      _iniciarDescanso(_restante, _nomeDescanso,
+          serieAtual: _serieAtualDescanso,
+          serieTotal: _serieTotalDescanso,
+          proximo: _proximoDescanso);
+    } else {
+      _timer?.cancel();
+      Notificacoes.cancelarDescanso();
+      setState(() => _descansoPausado = true);
+    }
   }
 
   void _fecharDescanso() {
@@ -3253,6 +4027,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
     setState(() {
       _total = 0;
       _restante = 0;
+      _descansoPausado = false;
     });
   }
 
@@ -3270,7 +4045,13 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
       setState(() => _feitas[ex] = i);
     } else {
       setState(() => _feitas[ex] = i + 1);
-      _iniciarDescanso(ex.descanso, ex.nome);
+      final t = _treino;
+      _iniciarDescanso(ex.descanso, ex.nome,
+          serieAtual: i + 1,
+          serieTotal: ex.series,
+          proximo: (t != null && _i + 1 < t.exercicios.length)
+              ? t.exercicios[_i + 1].nome
+              : null);
     }
     _persistir();
   }
@@ -3307,7 +4088,13 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
     if (fimDoTreino) {
       _fecharDescanso();
     } else {
-      _iniciarDescanso(ex.descanso, ex.nome);
+      final t = _treino;
+      _iniciarDescanso(ex.descanso, ex.nome,
+          serieAtual: atual + 1,
+          serieTotal: ex.series,
+          proximo: (t != null && _i + 1 < t.exercicios.length)
+              ? t.exercicios[_i + 1].nome
+              : null);
     }
     _persistir();
   }
@@ -3554,8 +4341,13 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
               restante: _restante,
               total: _total,
               comSafeArea: false,
-              onMais: () => _iniciarDescanso(_restante + 15, _nomeDescanso),
+              onMais: () => _iniciarDescanso(_restante + 15, _nomeDescanso,
+                      serieAtual: _serieAtualDescanso,
+                      serieTotal: _serieTotalDescanso,
+                      proximo: _proximoDescanso),
               onFechar: _fecharDescanso,
+              onPausar: _alternarPausaDescanso,
+              pausado: _descansoPausado,
             ),
           Container(
             color: kFundoCard,
@@ -3618,7 +4410,8 @@ class _TrocarExercicioScreenState extends State<TrocarExercicioScreen> {
   @override
   void initState() {
     super.initState();
-    _sem = widget.treino.modoSem;
+    _sem = widget.treino.modoSem ||
+        appState.equipamentos.contains('Nenhum — só peso do corpo');
     final detectado = grupoDe(widget.exercicio.nome);
     if (detectado != null) {
       _grupo = detectado;
@@ -3648,6 +4441,7 @@ class _TrocarExercicioScreenState extends State<TrocarExercicioScreen> {
         dia: widget.treino,
         ex: widget.exercicio,
         semEquip: _sem,
+        equipamentos: appState.equipamentos,
       );
       if (!mounted) return;
       if (r.isEmpty) {
@@ -3665,9 +4459,11 @@ class _TrocarExercicioScreenState extends State<TrocarExercicioScreen> {
   @override
   Widget build(BuildContext context) {
     final atual = normalizar(widget.exercicio.nome);
+    // Filtro por equipamentos marcados (opcional): lista vazia = sem filtro.
     final lista = (kBiblioteca[_grupo] ?? const <ExBib>[])
         .where((e) => normalizar(e.nome) != atual)
         .where((e) => !_sem || ehSemEquipamento(e.nome))
+        .where((e) => exercicioCompativel(e.nome, e.en, appState.equipamentos))
         .toList();
     const titulo = TextStyle(
         fontSize: 16, fontWeight: FontWeight.bold, color: Colors.cyanAccent);
@@ -3688,6 +4484,14 @@ class _TrocarExercicioScreenState extends State<TrocarExercicioScreen> {
           Text('Trocando: ${widget.exercicio.nome}',
               style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
+          if (appState.equipamentos.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(
+                'Filtrando pelos seus equipamentos: ${appState.equipamentos.join(', ')}',
+                style: const TextStyle(color: Colors.cyanAccent, fontSize: 12),
+              ),
+            ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Somente sem equipamentos'),
@@ -4369,6 +5173,12 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             actions: [
               IconButton(
+                icon: const Icon(Icons.person),
+                tooltip: 'Meu perfil',
+                onPressed: () => Navigator.push(context,
+                    MaterialPageRoute(builder: (_) => const PerfilScreen())),
+              ),
+              IconButton(
                 icon: const Icon(Icons.history),
                 tooltip: 'Histórico',
                 onPressed: () => Navigator.push(context,
@@ -4394,7 +5204,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
                   children: [
                     if (banner != null) banner,
-                    ...programas.map<Widget>(_cartaoPrograma),
+                    ...programas.asMap().entries.map<Widget>((e) =>
+                        entradaAnimada(indice: e.key, filho: _cartaoPrograma(e.value))),
                   ],
                 ),
           floatingActionButton: FloatingActionButton.extended(
@@ -4430,6 +5241,15 @@ class _GerarScreenState extends State<GerarScreen> {
   final TextEditingController _nomePrograma = TextEditingController();
   bool _carregando = false;
   List<Treino>? _resultado;
+
+  @override
+  void initState() {
+    super.initState();
+    // Se o perfil já tem objetivo/nível, usa como padrão (sem travar nada).
+    final pf = appState.perfil;
+    if (pf.objetivo.isNotEmpty) _objetivo = pf.objetivo;
+    if (pf.nivel.isNotEmpty) _nivel = pf.nivel;
+  }
 
   @override
   void dispose() {
@@ -4476,6 +5296,8 @@ class _GerarScreenState extends State<GerarScreen> {
         local: _local,
         minutos: int.parse(_tempo.split(' ').first),
         observacoes: _obs.text,
+        perfil: appState.perfil,
+        equipamentos: appState.equipamentos,
       );
       if (!mounted) return;
       if (r.isEmpty) {
@@ -4506,6 +5328,90 @@ class _GerarScreenState extends State<GerarScreen> {
     aviso(context, 'Treino "$nome" salvo com ${r.length} dia(s)!');
   }
 
+  Future<void> _trocarNaPrevia(Treino t, Exercicio ex) async {
+    final novo = await Navigator.push<Exercicio>(
+      context,
+      MaterialPageRoute(
+          builder: (_) => TrocarExercicioScreen(treino: t, exercicio: ex)),
+    );
+    if (novo == null || !mounted) return;
+    setState(() {
+      ex.nome = novo.nome;
+      ex.nomeEn = novo.nomeEn;
+      ex.series = novo.series;
+      ex.repeticoes = novo.repeticoes;
+      ex.descanso = novo.descanso;
+      ex.carga = 0;
+    });
+  }
+
+  void _removerNaPrevia(Treino t, Exercicio ex) {
+    setState(() => t.exercicios.remove(ex));
+  }
+
+  Future<void> _editarNaPrevia(Treino t, Exercicio ex) async {
+    final series = TextEditingController(text: '${ex.series}');
+    final reps = TextEditingController(text: ex.repeticoes);
+    final descanso = TextEditingController(text: '${ex.descanso}');
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: kFundoCard,
+        title: Text(ex.nome),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: series,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'Séries'),
+            ),
+            TextField(
+              controller: reps,
+              decoration: const InputDecoration(labelText: 'Repetições'),
+            ),
+            TextField(
+              controller: descanso,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'Descanso (segundos)'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancelar', style: TextStyle(color: Colors.white54)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Salvar'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() {
+      ex.series = paraInt(series.text, ex.series).clamp(1, 20).toInt();
+      if (reps.text.trim().isNotEmpty) ex.repeticoes = reps.text.trim();
+      ex.descanso = paraInt(descanso.text, ex.descanso).clamp(0, 600).toInt();
+    });
+  }
+
+  Future<void> _adicionarNaPrevia(Treino t) async {
+    final item = await escolherDaBiblioteca(context);
+    if (item == null || !mounted) return;
+    setState(() {
+      t.exercicios.add(Exercicio(
+        nome: item.nome,
+        nomeEn: item.en.isEmpty ? null : item.en,
+        series: 3,
+        repeticoes: '10-12',
+        descanso: 60,
+        carga: 0,
+      ));
+    });
+  }
+
   Widget _cartaoResultado(Treino t) {
     return Card(
       color: Theme.of(context).colorScheme.surface,
@@ -4521,9 +5427,42 @@ class _GerarScreenState extends State<GerarScreen> {
             const SizedBox(height: 8),
             ...t.exercicios.map<Widget>((e) => Padding(
                   padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Text('• ${e.nome} — ${e.series} × ${e.repeticoes}',
-                      style: const TextStyle(color: Colors.white70)),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                            '• ${e.nome} — ${e.series} × ${e.repeticoes}',
+                            style: const TextStyle(color: Colors.white70)),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.swap_horiz,
+                            color: Colors.cyanAccent, size: 20),
+                        tooltip: 'Trocar exercício',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => _trocarNaPrevia(t, e),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.edit_outlined, size: 20),
+                        tooltip: 'Editar séries/reps',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => _editarNaPrevia(t, e),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline,
+                            color: Colors.redAccent, size: 20),
+                        tooltip: 'Remover exercício',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => _removerNaPrevia(t, e),
+                      ),
+                    ],
+                  ),
                 )),
+            const SizedBox(height: 4),
+            TextButton.icon(
+              onPressed: () => _adicionarNaPrevia(t),
+              icon: const Icon(Icons.add, size: 18),
+              label: const Text('Adicionar exercício'),
+            ),
           ],
         ),
       ),
@@ -4550,6 +5489,29 @@ class _GerarScreenState extends State<GerarScreen> {
         padding: const EdgeInsets.all(16),
         children: [
           if (r == null) ...[
+            OutlinedButton.icon(
+              onPressed: () => Navigator.push(context,
+                  MaterialPageRoute(builder: (_) => const PerfilScreen())),
+              icon: const Icon(Icons.person),
+              label: Text(appState.perfil.preenchido
+                  ? 'Meu perfil preenchido — tocar para editar'
+                  : 'Meu perfil e equipamentos (opcional)'),
+            ),
+            if (appState.perfil.preenchido) ...[
+              const SizedBox(height: 8),
+              Text(
+                appState.perfil.descricaoParaIa(),
+                style: const TextStyle(color: Colors.white54, fontSize: 12),
+              ),
+            ],
+            if (appState.equipamentos.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Equipamentos: ${appState.equipamentos.join(', ')}',
+                style: const TextStyle(color: Colors.cyanAccent, fontSize: 12),
+              ),
+            ],
+            const SizedBox(height: 16),
             _opcoes('Modalidade', ['Musculação', 'Calistenia', 'Corrida'],
                 _modalidade, (v) => _modalidade = v),
             _opcoes('Objetivo',
@@ -4599,7 +5561,13 @@ class _GerarScreenState extends State<GerarScreen> {
               decoration: const InputDecoration(labelText: 'Nome do treino'),
             ),
             const SizedBox(height: 12),
-            ...r.map<Widget>(_cartaoResultado),
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 300),
+              child: Column(
+                key: ValueKey(r.map((t) => t.exercicios.length).join('-')),
+                children: r.map<Widget>(_cartaoResultado).toList(),
+              ),
+            ),
             const SizedBox(height: 8),
             FilledButton.icon(
               onPressed: _salvar,
@@ -4633,6 +5601,9 @@ class MainShell extends StatelessWidget {
     return ValueListenableBuilder<int>(
       valueListenable: abaAtual,
       builder: (context, aba, _) {
+        // Sem AnimatedSwitcher aqui de propósito: trocar a chave do
+        // IndexedStack recriaria as telas e perderia o estado (ex.: o treino
+        // gerado na aba "Gerar com IA" sumiria ao trocar de aba e voltar).
         return Scaffold(
           body: IndexedStack(
             index: aba,
