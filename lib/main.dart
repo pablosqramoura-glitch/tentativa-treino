@@ -1452,6 +1452,17 @@ Se houver vários dias de treino (A, B, C...), devolva um item da lista para cad
       });
     }
 
+    // A Groq (plano gratuito, modelo qwen/qwen3.8-27b) rejeita com HTTP 413
+    // qualquer pedido cujo total (prompt + max_completion_tokens) passe de
+    // 8.000 tokens por minuto — e esperar não resolve, o mesmo pedido falha
+    // sempre. Por isso o teto de conclusão é 4096 e cai ainda mais quando o
+    // prompt estimado já está perto do teto (mínimo 2048).
+    final tokensPrompt = prompt.length ~/ 4;
+    var maxTokens = 4096;
+    while (tokensPrompt + maxTokens > 7500 && maxTokens > 2048) {
+      maxTokens -= 512;
+    }
+
     final resp = await http
         .post(
           Uri.parse('https://api.groq.com/openai/v1/chat/completions'),
@@ -1465,13 +1476,24 @@ Se houver vários dias de treino (A, B, C...), devolva um item da lista para cad
               {'role': 'user', 'content': conteudo},
             ],
             'temperature': 0.2,
-            'max_completion_tokens': 8192,
+            'max_completion_tokens': maxTokens,
           }),
         )
         .timeout(const Duration(seconds: 120));
 
     final corpo = utf8.decode(resp.bodyBytes);
     if (resp.statusCode != 200) {
+      if (resp.statusCode == 413) {
+        // 413 da Groq = o pedido passou do teto de tokens por minuto do plano
+        // gratuito; não tem nada a ver com imagem. Mostra o motivo real.
+        final limite = RegExp(r'Limit (\d+)').firstMatch(corpo)?.group(1);
+        final pedido = RegExp(r'Requested (\d+)').firstMatch(corpo)?.group(1);
+        final numeros = (limite != null && pedido != null)
+            ? ' (limite de $limite tokens por minuto; o pedido tinha $pedido)'
+            : '';
+        throw IaAviso(
+            'A Groq recusou o pedido porque ele ficou grande demais para o plano gratuito (limite de 8.000 tokens por minuto)$numeros. Tente gerar com menos dias por vez ou troque para o Gemini nas configurações.');
+      }
       throw Exception('Groq ${resp.statusCode}: $corpo');
     }
     final data = jsonDecode(corpo);
@@ -1541,7 +1563,11 @@ Se houver vários dias de treino (A, B, C...), devolva um item da lista para cad
     PerfilUsuario? perfil,
     List<String>? equipamentos,
   }) async {
-    final obs = observacoes.trim().isEmpty ? 'nenhuma' : observacoes.trim();
+    var obsTxt = observacoes.trim();
+    // Observações longas incham o prompt e empurram o pedido para o teto de
+    // tokens da Groq; 500 caracteres bastam para lesões e preferências.
+    if (obsTxt.length > 500) obsTxt = obsTxt.substring(0, 500);
+    final obs = obsTxt.isEmpty ? 'nenhuma' : obsTxt;
     // Equipamentos são OPCIONAIS: lista vazia/nula = sem filtro, como antes.
     final equip = equipamentos ?? const <String>[];
     final soPesoCorpo = equip.contains('Nenhum — só peso do corpo');
@@ -1587,9 +1613,7 @@ Você é um personal trainer experiente. Monte um plano de treino com estas info
 ${perfilTxt.isNotEmpty ? '- Perfil do aluno: $perfilTxt\n' : ''}${equip.isNotEmpty && !soPesoCorpo ? '- Equipamentos disponíveis: ${equip.join(', ')}. NÃO use exercícios que exijam equipamentos fora dessa lista.\n' : ''}${semEquip ? '- IMPORTANTE: o aluno NÃO tem nenhum equipamento. Use somente exercícios com o peso do corpo (pode usar cadeira, parede, degrau ou mochila). Não use barras, halteres nem máquinas.\n' : ''}- Duração aproximada de cada treino: $minutos minutos
 - Observações do aluno: $obs
 
-Responda SOMENTE com JSON (lista), sem texto extra, neste formato:
-[{"dia": "Treino A - Peito e Tríceps", "gruposMusculares": ["Peito", "Tríceps"], "exercicios": [{"nome": "Supino Reto com Barra", "nomeEn": "Barbell Bench Press", "series": 4, "repeticoes": "8-12", "descanso": 90, "carga": 0}]}]
-O exemplo acima serve só para mostrar o formato; siga as regras do tipo de treino.
+Responda SOMENTE com JSON (lista), sem texto extra. Formato de cada item: {"dia": "Treino A - Peito e Tríceps", "gruposMusculares": ["Peito", "Tríceps"], "exercicios": [{"nome": "Supino Reto com Barra", "nomeEn": "Barbell Bench Press", "series": 4, "repeticoes": "8-12", "descanso": 90, "carga": 0}]}.
 
 Regras:
 - Nomes dos exercícios em português do Brasil.
@@ -1786,9 +1810,10 @@ String mensagemErro(Object e) {
       baixo.contains('403')) {
     return 'Chave da IA inválida ou sem permissão. Confira em Configurações.';
   }
-  if (baixo.contains('413') || baixo.contains('too large')) {
-    return 'Imagem grande demais. Tire a foto de novo ou use uma imagem menor.';
-  }
+  // (Sem atalho genérico para 413/"too large" aqui: um 413 da Groq sem imagem
+  // é o teto de tokens por minuto do plano gratuito, e já chega como IaAviso
+  // com o motivo real. Imagem grande de verdade já é barrada antes, no
+  // pré-cheque de base64 do _gerarGroq, também como IaAviso.)
   if (baixo.contains('quota') ||
       baixo.contains('429') ||
       baixo.contains('resource_exhausted') ||
