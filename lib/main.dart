@@ -16,6 +16,9 @@ import 'catalogo_treinos.dart';
 
 String novoId() => DateTime.now().microsecondsSinceEpoch.toString();
 
+/// Versão do app (manter igual à do pubspec.yaml). Vai no backup em arquivo.
+const String kVersaoApp = '2.5.3';
+
 int paraInt(dynamic v, int padrao) {
   if (v is num) return v.toInt();
   if (v is String) return int.tryParse(v.trim()) ?? padrao;
@@ -690,6 +693,100 @@ const String kGroqModeloPadrao = 'qwen/qwen3.8-27b';
 /// Fica vazia se o segredo não existir.
 const String kGroqEmbutida = String.fromEnvironment('GROQ_KEY');
 
+/// Chaves do SharedPreferences incluídas no backup em arquivo.
+const List<String> kChavesBackupArquivo = [
+  'programas_v3',
+  'historico_v2',
+  'sessao_ativa',
+  'perfil_v1',
+  'equipamentos_v1',
+];
+
+/// Backup em arquivo (Configurações > Exportar/Importar backup).
+/// Formato v1: metadados + o conteúdo bruto das chaves do SharedPreferences.
+/// [json] é o texto completo do arquivo; [dados] é o conteúdo bruto por chave.
+class BackupArquivo {
+  final String json;
+  final String? versaoApp;
+  final DateTime? exportadoEm;
+  final int nProgramas;
+  final int nDias;
+  final int nHistorico;
+  final bool temPerfil;
+  final bool temEquipamentos;
+  final bool temSessao;
+  final Map<String, String> dados;
+
+  const BackupArquivo({
+    required this.json,
+    required this.dados,
+    this.versaoApp,
+    this.exportadoEm,
+    this.nProgramas = 0,
+    this.nDias = 0,
+    this.nHistorico = 0,
+    this.temPerfil = false,
+    this.temEquipamentos = false,
+    this.temSessao = false,
+  });
+
+  /// Conta programas/dias/histórico a partir do conteúdo bruto. Não lança:
+  /// um valor corrompido aqui só zera a contagem (a validação rejeita depois).
+  factory BackupArquivo.deDados({
+    required String json,
+    required Map<String, String> dados,
+    String? versaoApp,
+    DateTime? exportadoEm,
+  }) {
+    var nProg = 0, nDias = 0, nHist = 0;
+    try {
+      final lista = jsonDecode(dados['programas_v3'] ?? '[]') as List;
+      nProg = lista.length;
+      for (final p in lista) {
+        final dias = (p as Map)['dias'];
+        if (dias is List) nDias += dias.length;
+      }
+    } catch (_) {}
+    try {
+      nHist = (jsonDecode(dados['historico_v2'] ?? '[]') as List).length;
+    } catch (_) {}
+    return BackupArquivo(
+      json: json,
+      dados: Map<String, String>.from(dados),
+      versaoApp: versaoApp,
+      exportadoEm: exportadoEm,
+      nProgramas: nProg,
+      nDias: nDias,
+      nHistorico: nHist,
+      temPerfil: dados.containsKey('perfil_v1'),
+      temEquipamentos: dados.containsKey('equipamentos_v1'),
+      temSessao: dados.containsKey('sessao_ativa'),
+    );
+  }
+
+  /// Resumo curto para os avisos e a confirmação de importação.
+  String get resumo {
+    final partes = <String>[
+      '$nProgramas programa(s)',
+      '$nDias dia(s)',
+      '$nHistorico sessão(ões) no histórico',
+    ];
+    if (temPerfil) partes.add('perfil');
+    if (temEquipamentos) partes.add('equipamentos');
+    if (temSessao) partes.add('sessão em andamento');
+    return partes.join(', ');
+  }
+
+  /// Texto da confirmação antes de importar: o que vem no arquivo, o aviso
+  /// de substituição e o caminho para desfazer.
+  String get textoConfirmacao {
+    final quando =
+        exportadoEm == null ? 'data desconhecida' : fmtData(exportadoEm!.toIso8601String());
+    final versao = versaoApp == null ? '' : ' (app $versaoApp)';
+    return 'Backup de $quando$versao:\n$resumo.\n\nIsso substitui seus treinos e histórico atuais. O backup automático guarda os dados de agora — dá para desfazer em "Restaurar backup automático".';
+  }
+}
+
 class AppState extends ChangeNotifier {
   List<Programa> programas = [];
   List<Sessao> historico = [];
@@ -1025,6 +1122,141 @@ class AppState extends ChangeNotifier {
     programas = novos;
     historico = novoHistorico;
     await salvar();
+  }
+
+  /// Gera o backup em arquivo (formato v1): metadados + conteúdo bruto das
+  /// chaves. Só inclui a chave se ela existir — nunca falha por chave ausente.
+  Future<BackupArquivo> exportarArquivo() async {
+    final p = await SharedPreferences.getInstance();
+    final dados = <String, String>{};
+    for (final chave in kChavesBackupArquivo) {
+      final v = p.getString(chave);
+      if (v != null) dados[chave] = v;
+    }
+    final agora = DateTime.now();
+    final doc = <String, dynamic>{
+      'formatVersion': 1,
+      'appVersion': kVersaoApp,
+      'exportedAt': agora.toIso8601String(),
+      ...dados,
+    };
+    return BackupArquivo.deDados(
+      json: jsonEncode(doc),
+      dados: dados,
+      versaoApp: kVersaoApp,
+      exportadoEm: agora,
+    );
+  }
+
+  /// Valida um arquivo de backup ANTES de escrever qualquer coisa. Lança
+  /// FormatException com mensagem para o usuário quando o arquivo é inválido.
+  BackupArquivo validarBackupArquivo(String texto) {
+    dynamic doc;
+    try {
+      doc = jsonDecode(texto);
+    } catch (_) {
+      throw const FormatException('O arquivo não é um JSON válido.');
+    }
+    if (doc is! Map) {
+      throw const FormatException('O arquivo não é um backup válido.');
+    }
+    if (doc['formatVersion'] != 1) {
+      if (doc['versao'] == 3) {
+        throw const FormatException(
+            'Esse é um backup antigo (texto copiado). Use "Restaurar backup" colando o texto.');
+      }
+      throw const FormatException(
+          'Versão do arquivo não reconhecida. Use um arquivo gerado em "Exportar backup".');
+    }
+    final dados = <String, String>{};
+    for (final chave in kChavesBackupArquivo) {
+      final v = doc[chave];
+      if (v == null) continue;
+      if (v is! String) {
+        throw FormatException('O campo "$chave" está inválido.');
+      }
+      try {
+        jsonDecode(v);
+      } catch (_) {
+        throw FormatException('O campo "$chave" está corrompido.');
+      }
+      dados[chave] = v;
+    }
+    if (!dados.containsKey('programas_v3') &&
+        !dados.containsKey('historico_v2')) {
+      throw const FormatException('O arquivo não tem treinos nem histórico.');
+    }
+    // Validação profunda: o conteúdo precisa virar objetos válidos — um
+    // JSON bem-formado mas com estrutura errada também é rejeitado aqui.
+    try {
+      if (dados.containsKey('programas_v3')) {
+        (jsonDecode(dados['programas_v3']!) as List)
+            .map((e) => Programa.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+      }
+      if (dados.containsKey('historico_v2')) {
+        (jsonDecode(dados['historico_v2']!) as List)
+            .map((e) => Sessao.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+      }
+      if (dados.containsKey('perfil_v1')) {
+        PerfilUsuario.fromJson(Map<String, dynamic>.from(
+            jsonDecode(dados['perfil_v1']!) as Map));
+      }
+      if (dados.containsKey('equipamentos_v1')) {
+        (jsonDecode(dados['equipamentos_v1']!) as List)
+            .map((e) => '$e')
+            .toList();
+      }
+      if (dados.containsKey('sessao_ativa')) {
+        Map<String, dynamic>.from(jsonDecode(dados['sessao_ativa']!) as Map);
+      }
+    } catch (_) {
+      throw const FormatException(
+          'O arquivo está corrompido ou não é um backup do Treino AI.');
+    }
+    return BackupArquivo.deDados(
+      json: texto,
+      dados: dados,
+      versaoApp: doc['appVersion'] is String ? doc['appVersion'] as String : null,
+      exportadoEm: DateTime.tryParse('${doc['exportedAt'] ?? ''}'),
+    );
+  }
+
+  /// Aplica um backup já validado. Escreve programas/histórico pelo salvar()
+  /// — os dados atuais primeiro giram para o backup automático, então uma
+  /// importação ruim pode ser desfeita em "Restaurar backup automático".
+  /// Chaves ausentes no arquivo mantêm os dados atuais.
+  Future<void> importarArquivo(BackupArquivo bak) async {
+    if (bak.dados.containsKey('programas_v3')) {
+      programas = (jsonDecode(bak.dados['programas_v3']!) as List)
+          .map((e) => Programa.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+    }
+    if (bak.dados.containsKey('historico_v2')) {
+      historico = (jsonDecode(bak.dados['historico_v2']!) as List)
+          .map((e) => Sessao.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+    }
+    await salvar();
+    final p = await SharedPreferences.getInstance();
+    if (bak.dados.containsKey('perfil_v1')) {
+      perfil = PerfilUsuario.fromJson(Map<String, dynamic>.from(
+          jsonDecode(bak.dados['perfil_v1']!) as Map));
+      await p.setString('perfil_v1', bak.dados['perfil_v1']!);
+    }
+    if (bak.dados.containsKey('equipamentos_v1')) {
+      equipamentos = (jsonDecode(bak.dados['equipamentos_v1']!) as List)
+          .map((e) => '$e')
+          .toList();
+      await p.setString('equipamentos_v1', bak.dados['equipamentos_v1']!);
+    }
+    if (bak.dados.containsKey('sessao_ativa')) {
+      sessaoAtiva = Map<String, dynamic>.from(
+          jsonDecode(bak.dados['sessao_ativa']!) as Map);
+      await p.setString('sessao_ativa', bak.dados['sessao_ativa']!);
+    }
+    notifyListeners();
   }
 }
 
@@ -2764,6 +2996,94 @@ class _ConfigScreenState extends State<ConfigScreen> {
     }
   }
 
+  /// Exporta os dados para um arquivo treino-ai-backup-AAAA-MM-DD.json.
+  /// Abre o seletor do sistema para o usuário escolher onde salvar
+  /// (Downloads, Drive etc.). Nada é enviado para nenhum servidor.
+  Future<void> _exportarBackupArquivo() async {
+    late final BackupArquivo bak;
+    try {
+      bak = await appState.exportarArquivo();
+    } catch (_) {
+      if (mounted) aviso(context, 'Não consegui gerar o backup.');
+      return;
+    }
+    final agora = DateTime.now();
+    final nome =
+        'treino-ai-backup-${agora.year}-${agora.month.toString().padLeft(2, '0')}-${agora.day.toString().padLeft(2, '0')}.json';
+    String? caminho;
+    try {
+      caminho = await FilePicker.platform.saveFile(
+        fileName: nome,
+        bytes: utf8.encode(bak.json),
+      );
+    } catch (_) {
+      if (mounted) aviso(context, 'Não consegui salvar o arquivo de backup.');
+      return;
+    }
+    if (caminho == null || !mounted) return; // usuário cancelou
+    aviso(context, 'Backup salvo! ${bak.resumo}.');
+  }
+
+  /// Importa um arquivo de backup. Valida tudo antes de escrever qualquer
+  /// coisa; só aplica depois da confirmação do usuário. Arquivo inválido ou
+  /// cancelamento não muda nenhum dado.
+  Future<void> _importarBackupArquivo() async {
+    FilePickerResult? r;
+    try {
+      r = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['json'],
+        withData: true,
+      );
+    } catch (_) {
+      if (mounted) aviso(context, 'Não consegui abrir o arquivo.');
+      return;
+    }
+    if (r == null || r.files.isEmpty || !mounted) return; // cancelou
+    final f = r.files.single;
+    Uint8List? bytes = f.bytes;
+    if (bytes == null && f.path != null) {
+      try {
+        bytes = await File(f.path!).readAsBytes();
+      } catch (_) {
+        bytes = null;
+      }
+    }
+    if (bytes == null) {
+      if (mounted) aviso(context, 'Não consegui ler o arquivo.');
+      return;
+    }
+    late final BackupArquivo bak;
+    try {
+      bak = appState.validarBackupArquivo(utf8.decode(bytes));
+    } on FormatException catch (e) {
+      if (mounted) {
+        aviso(context, 'Arquivo de backup inválido: ${e.message}');
+      }
+      return;
+    } catch (_) {
+      if (mounted) {
+        aviso(context,
+            'Arquivo de backup inválido. Use um arquivo gerado em "Exportar backup".');
+      }
+      return;
+    }
+    if (!mounted) return;
+    final ok =
+        await confirmar(context, 'Importar backup', bak.textoConfirmacao);
+    if (!ok) return;
+    try {
+      await appState.importarArquivo(bak);
+    } catch (_) {
+      if (mounted) aviso(context, 'Não consegui importar o backup.');
+      return;
+    }
+    if (mounted) {
+      aviso(context, 'Backup importado! ${bak.resumo}.');
+      setState(() {});
+    }
+  }
+
   InputDecoration _campoChave(String rotulo) => InputDecoration(
         labelText: rotulo,
         suffixIcon: IconButton(
@@ -2967,7 +3287,7 @@ class _ConfigScreenState extends State<ConfigScreen> {
                   color: Colors.cyanAccent)),
           const SizedBox(height: 4),
           const Text(
-            'Seus dados ficam só neste aparelho. Guarde um backup para não perder ao trocar de celular.',
+            'Seus dados ficam só neste aparelho. Guarde um backup para não perder ao trocar de celular ou reinstalar o app.',
             style: TextStyle(color: Colors.white54),
           ),
           const SizedBox(height: 12),
@@ -2993,6 +3313,18 @@ class _ConfigScreenState extends State<ConfigScreen> {
             onPressed: _restaurarBackupAutomatico,
             icon: const Icon(Icons.restore),
             label: const Text('Restaurar backup automático'),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: _exportarBackupArquivo,
+            icon: const Icon(Icons.file_download),
+            label: const Text('Exportar backup (arquivo)'),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: _importarBackupArquivo,
+            icon: const Icon(Icons.file_upload),
+            label: const Text('Importar backup (arquivo)'),
           ),
         ],
       ),
