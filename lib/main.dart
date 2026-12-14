@@ -12,6 +12,8 @@ import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'catalogo_treinos.dart';
+
 String novoId() => DateTime.now().microsecondsSinceEpoch.toString();
 
 int paraInt(dynamic v, int padrao) {
@@ -5018,6 +5020,18 @@ class _HomeScreenState extends State<HomeScreen> {
             },
           ),
           ListTile(
+            leading:
+                const Icon(Icons.fitness_center, color: Colors.cyanAccent),
+            title: const Text('Treinos prontos (sem IA)'),
+            onTap: () {
+              Navigator.pop(context);
+              Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                      builder: (_) => const CatalogoScreen()));
+            },
+          ),
+          ListTile(
             leading: const Icon(Icons.edit_note, color: Colors.white70),
             title: const Text('Criar manualmente'),
             onTap: () {
@@ -5098,7 +5112,7 @@ class _HomeScreenState extends State<HomeScreen> {
             Icon(Icons.fitness_center, size: 72, color: Colors.white24),
             SizedBox(height: 16),
             Text(
-              'Nenhum treino ainda.\nToque em "Novo treino" para ler uma planilha, gerar com IA ou criar o seu.',
+              'Nenhum treino ainda.\nToque em "Novo treino" para ler uma planilha, gerar com IA, escolher um treino pronto ou criar o seu.',
               textAlign: TextAlign.center,
             ),
           ],
@@ -5574,6 +5588,17 @@ class _GerarScreenState extends State<GerarScreen> {
               label: Text(_carregando ? 'Gerando...' : 'Gerar treino'),
               style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
             ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                      builder: (_) => const CatalogoScreen())),
+              icon: const Icon(Icons.fitness_center),
+              label: const Text('Ver treinos prontos (sem IA)'),
+              style: OutlinedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(52)),
+            ),
           ] else ...[
             const Text(
               'Treino gerado pela IA. Revise e ajuste conforme sua condição física; se tiver lesões ou dúvidas, consulte um profissional.',
@@ -5612,6 +5637,301 @@ class _GerarScreenState extends State<GerarScreen> {
               child: const Text('Voltar e mudar opções'),
             ),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Catálogo de treinos prontos: funciona sem IA, sem internet e sem custo
+/// de API. O aluno escolhe um programa, vê os dias e exercícios e toca em
+/// "Usar este treino" — o app faz uma cópia para os treinos dele.
+class CatalogoScreen extends StatefulWidget {
+  const CatalogoScreen({super.key});
+
+  @override
+  State<CatalogoScreen> createState() => _CatalogoScreenState();
+}
+
+class _CatalogoScreenState extends State<CatalogoScreen> {
+  String _objetivo = 'Todos';
+  String _nivel = 'Todos';
+  bool _soMeuEquipamento = false;
+
+  Widget _filtro(String titulo, List<String> opcoes, String atual,
+      void Function(String) aoMudar) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(titulo, style: const TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: opcoes
+                .map<Widget>((o) => ChoiceChip(
+                      label: Text(o),
+                      selected: o == atual,
+                      onSelected: (_) => setState(() => aoMudar(o)),
+                    ))
+                .toList(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  List<ProgramaPronto> get _filtrados {
+    return kCatalogoTreinos.where((p) {
+      if (_objetivo != 'Todos' && p.objetivo != _objetivo) return false;
+      if (_nivel != 'Todos' && p.nivel != _nivel) return false;
+      if (_soMeuEquipamento && !programaCompativel(p)) return false;
+      return true;
+    }).toList();
+  }
+
+  Widget _cartaoProgramaPronto(ProgramaPronto p) {
+    final diasTxt = p.diasPorSemana == 1 ? 'dia' : 'dias';
+    return Card(
+      color: Theme.of(context).colorScheme.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      margin: const EdgeInsets.only(bottom: 12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(
+              builder: (_) => CatalogoDetalheScreen(programa: p)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                p.nome,
+                style:
+                    const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 4),
+              Text(p.descricao,
+                  style: const TextStyle(color: Colors.white70)),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  Chip(
+                    label: Text(
+                      p.nivel,
+                      style: const TextStyle(
+                          color: Colors.black, fontWeight: FontWeight.bold),
+                    ),
+                    backgroundColor: Colors.cyanAccent,
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  Chip(
+                    label: Text(p.objetivo),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  Chip(
+                    label: Text(p.tipo),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '${p.diasPorSemana} $diasTxt/semana • ~${p.duracaoMin} min por treino',
+                style: const TextStyle(color: Colors.white70),
+              ),
+              Text(
+                'Equipamento: ${p.equipamentosRotulo}',
+                style: const TextStyle(color: Colors.white54, fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final programas = _filtrados;
+    final temEquipamentoMarcado = appState.equipamentos.isNotEmpty;
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'Treinos prontos',
+          style:
+              TextStyle(fontWeight: FontWeight.bold, color: Colors.cyanAccent),
+        ),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text(
+            'Programas prontos para usar, sem IA e sem internet. Escolha um, revise os dias e toque em "Usar este treino" — uma cópia vai para Meus Treinos e você edita à vontade.',
+            style: TextStyle(color: Colors.white54),
+          ),
+          const SizedBox(height: 16),
+          _filtro('Objetivo',
+              ['Todos', 'Hipertrofia', 'Força', 'Resistência', 'Emagrecimento'],
+              _objetivo, (v) => _objetivo = v),
+          _filtro('Nível', ['Todos', 'Iniciante', 'Intermediário', 'Avançado'],
+              _nivel, (v) => _nivel = v),
+          if (temEquipamentoMarcado)
+            SwitchListTile(
+              title: const Text(
+                  'Só os que posso fazer com meu equipamento',
+                  style: TextStyle(fontSize: 14)),
+              subtitle: Text(
+                'Equipamentos marcados: ${appState.equipamentos.join(', ')}',
+                style: const TextStyle(color: Colors.white54, fontSize: 12),
+              ),
+              value: _soMeuEquipamento,
+              onChanged: (v) => setState(() => _soMeuEquipamento = v),
+              contentPadding: EdgeInsets.zero,
+            ),
+          const SizedBox(height: 8),
+          if (programas.isEmpty)
+            const Padding(
+              padding: EdgeInsets.only(top: 32),
+              child: Text(
+                'Nenhum treino pronto combina com esses filtros.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.white54),
+              ),
+            )
+          else
+            ...programas.map<Widget>(_cartaoProgramaPronto),
+        ],
+      ),
+    );
+  }
+}
+
+/// Prévia de um programa pronto: dias com exercícios e o botão para copiar
+/// o programa para os treinos do aluno.
+class CatalogoDetalheScreen extends StatefulWidget {
+  final ProgramaPronto programa;
+  const CatalogoDetalheScreen({super.key, required this.programa});
+
+  @override
+  State<CatalogoDetalheScreen> createState() => _CatalogoDetalheScreenState();
+}
+
+class _CatalogoDetalheScreenState extends State<CatalogoDetalheScreen> {
+  bool _salvando = false;
+
+  Future<void> _usar() async {
+    if (_salvando) return;
+    setState(() => _salvando = true);
+    final p = widget.programa.paraPrograma();
+    appState.programas.add(p);
+    await appState.salvar();
+    if (!mounted) return;
+    // O aviso vai pelo ScaffoldMessenger da raiz e sobrevive à navegação.
+    aviso(context, 'Treino "${p.nome}" adicionado com ${p.dias.length} dia(s)!');
+    abaAtual.value = 0;
+    Navigator.of(context).popUntil((route) => route.isFirst);
+  }
+
+  Widget _cartaoDia(Treino t) {
+    return Card(
+      color: Theme.of(context).colorScheme.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(t.dia,
+                style:
+                    const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            ...t.exercicios.map<Widget>((e) => Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Text(
+                    '• ${e.nome} — ${e.series} × ${e.repeticoes}'
+                    '${e.descanso > 0 ? ' (descanso ${e.descanso} s)' : ''}',
+                    style: const TextStyle(color: Colors.white70),
+                  ),
+                )),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.programa;
+    final diasTxt = p.diasPorSemana == 1 ? 'dia' : 'dias';
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(
+          p.nome,
+          style: const TextStyle(
+              fontWeight: FontWeight.bold, color: Colors.cyanAccent),
+        ),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Text(p.descricao, style: const TextStyle(color: Colors.white70)),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              Chip(
+                label: Text(
+                  p.nivel,
+                  style: const TextStyle(
+                      color: Colors.black, fontWeight: FontWeight.bold),
+                ),
+                backgroundColor: Colors.cyanAccent,
+                visualDensity: VisualDensity.compact,
+              ),
+              Chip(label: Text(p.objetivo), visualDensity: VisualDensity.compact),
+              Chip(label: Text(p.tipo), visualDensity: VisualDensity.compact),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            '${p.diasPorSemana} $diasTxt/semana • ~${p.duracaoMin} min por treino',
+            style: const TextStyle(color: Colors.white70),
+          ),
+          Text(
+            'Equipamento: ${p.equipamentosRotulo}',
+            style: const TextStyle(color: Colors.white54, fontSize: 12),
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            'Revise os exercícios conforme sua condição física; se tiver lesões ou dúvidas, consulte um profissional.',
+            style: TextStyle(color: Colors.white54),
+          ),
+          const SizedBox(height: 16),
+          ...p.dias.map<Widget>(_cartaoDia),
+          const SizedBox(height: 8),
+          FilledButton.icon(
+            onPressed: _salvando ? null : _usar,
+            icon: const Icon(Icons.save),
+            label: Text(_salvando ? 'Adicionando...' : 'Usar este treino'),
+            style:
+                FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Uma cópia vai para Meus Treinos — o catálogo não muda e você edita a cópia à vontade.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.white54, fontSize: 12),
+          ),
         ],
       ),
     );
