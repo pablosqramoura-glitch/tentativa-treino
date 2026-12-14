@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:google_generative_ai/google_generative_ai.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'catalogo_treinos.dart';
@@ -17,7 +18,7 @@ import 'catalogo_treinos.dart';
 String novoId() => DateTime.now().microsecondsSinceEpoch.toString();
 
 /// Versão do app (manter igual à do pubspec.yaml). Vai no backup em arquivo.
-const String kVersaoApp = '2.5.3';
+const String kVersaoApp = '2.5.4';
 
 int paraInt(dynamic v, int padrao) {
   if (v is num) return v.toInt();
@@ -47,6 +48,16 @@ String fmtData(String? iso) {
   final l = d.toLocal();
   String dois(int n) => n.toString().padLeft(2, '0');
   return '${dois(l.day)}/${dois(l.month)}/${l.year} ${dois(l.hour)}:${dois(l.minute)}';
+}
+
+/// Só o dia, sem a hora: dd/MM/aaaa.
+String fmtDia(String? iso) {
+  if (iso == null) return '';
+  final d = DateTime.tryParse(iso);
+  if (d == null) return '';
+  final l = d.toLocal();
+  String dois(int n) => n.toString().padLeft(2, '0');
+  return '${dois(l.day)}/${dois(l.month)}/${l.year}';
 }
 
 class Exercicio {
@@ -206,6 +217,128 @@ class Sessao {
         'treinoNome': treinoNome,
         'itens': itens.map((i) => i.toJson()).toList(),
       };
+}
+
+/// Uma pesagem (data ISO + peso em kg). Histórico em `pesagens_v1`.
+class Pesagem {
+  final String data;
+  final double peso;
+
+  Pesagem({required this.data, required this.peso});
+
+  factory Pesagem.fromJson(Map<String, dynamic> j) => Pesagem(
+        data: '${j['data'] ?? ''}',
+        peso: paraDouble(j['peso'], 0),
+      );
+
+  Map<String, dynamic> toJson() => {'data': data, 'peso': peso};
+}
+
+/// Medidas corporais em cm. Cada campo é opcional, mas ao menos um precisa
+/// estar preenchido. Histórico em `medidas_v1`.
+class Medida {
+  final String data;
+  final double? peito;
+  final double? cintura;
+  final double? braco;
+  final double? coxa;
+  final double? quadril;
+
+  Medida({
+    required this.data,
+    this.peito,
+    this.cintura,
+    this.braco,
+    this.coxa,
+    this.quadril,
+  });
+
+  factory Medida.fromJson(Map<String, dynamic> j) => Medida(
+        data: '${j['data'] ?? ''}',
+        peito: j['peito'] == null ? null : paraDouble(j['peito'], 0),
+        cintura: j['cintura'] == null ? null : paraDouble(j['cintura'], 0),
+        braco: j['braco'] == null ? null : paraDouble(j['braco'], 0),
+        coxa: j['coxa'] == null ? null : paraDouble(j['coxa'], 0),
+        quadril: j['quadril'] == null ? null : paraDouble(j['quadril'], 0),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'data': data,
+        if (peito != null) 'peito': peito,
+        if (cintura != null) 'cintura': cintura,
+        if (braco != null) 'braco': braco,
+        if (coxa != null) 'coxa': coxa,
+        if (quadril != null) 'quadril': quadril,
+      };
+
+  bool get temAlguma =>
+      peito != null ||
+      cintura != null ||
+      braco != null ||
+      coxa != null ||
+      quadril != null;
+
+  /// Valor de uma medida pelo nome ('Peito', 'Cintura', 'Braço', 'Coxa',
+  /// 'Quadril'). null se não foi registrada nessa entrada.
+  double? valorDe(String campo) {
+    switch (campo) {
+      case 'Peito':
+        return peito;
+      case 'Cintura':
+        return cintura;
+      case 'Braço':
+        return braco;
+      case 'Coxa':
+        return coxa;
+      case 'Quadril':
+        return quadril;
+      default:
+        return null;
+    }
+  }
+}
+
+/// Campos de medida (na ordem em que aparecem na tela).
+const List<String> kCamposMedida = [
+  'Peito',
+  'Cintura',
+  'Braço',
+  'Coxa',
+  'Quadril',
+];
+
+/// Foto de evolução. Só o nome do arquivo fica no SharedPreferences
+/// (`fotos_v1`); o arquivo em si vive no diretório de documentos do app e
+/// NUNCA sai do aparelho (sem upload, sem IA, sem nuvem).
+class FotoEvolucao {
+  final String id;
+  final String data;
+  final String arquivo;
+
+  FotoEvolucao({required this.id, required this.data, required this.arquivo});
+
+  factory FotoEvolucao.fromJson(Map<String, dynamic> j) => FotoEvolucao(
+        id: j['id']?.toString() ?? novoId(),
+        data: '${j['data'] ?? ''}',
+        arquivo: '${j['arquivo'] ?? ''}',
+      );
+
+  Map<String, dynamic> toJson() =>
+      {'id': id, 'data': data, 'arquivo': arquivo};
+}
+
+/// Um recorde pessoal batido numa sessão (não é salvo: é calculado na hora
+/// comparando a sessão nova com o histórico).
+class Recorde {
+  final String nome;
+  final double cargaAnterior;
+  final double cargaNova;
+
+  Recorde({
+    required this.nome,
+    required this.cargaAnterior,
+    required this.cargaNova,
+  });
 }
 
 class Sugestao {
@@ -694,12 +827,17 @@ const String kGroqModeloPadrao = 'qwen/qwen3.8-27b';
 const String kGroqEmbutida = String.fromEnvironment('GROQ_KEY');
 
 /// Chaves do SharedPreferences incluídas no backup em arquivo.
+/// Atenção: toda chave nova de dados do usuário precisa entrar aqui, senão
+/// o backup em arquivo perde esses dados em silêncio.
 const List<String> kChavesBackupArquivo = [
   'programas_v3',
   'historico_v2',
   'sessao_ativa',
   'perfil_v1',
   'equipamentos_v1',
+  'pesagens_v1',
+  'medidas_v1',
+  'fotos_v1',
 ];
 
 /// Backup em arquivo (Configurações > Exportar/Importar backup).
@@ -712,9 +850,15 @@ class BackupArquivo {
   final int nProgramas;
   final int nDias;
   final int nHistorico;
+  final int nPesagens;
+  final int nMedidas;
+  final int nFotos;
   final bool temPerfil;
   final bool temEquipamentos;
   final bool temSessao;
+  final bool temPesagens;
+  final bool temMedidas;
+  final bool temFotos;
   final Map<String, String> dados;
 
   const BackupArquivo({
@@ -725,20 +869,27 @@ class BackupArquivo {
     this.nProgramas = 0,
     this.nDias = 0,
     this.nHistorico = 0,
+    this.nPesagens = 0,
+    this.nMedidas = 0,
+    this.nFotos = 0,
     this.temPerfil = false,
     this.temEquipamentos = false,
     this.temSessao = false,
+    this.temPesagens = false,
+    this.temMedidas = false,
+    this.temFotos = false,
   });
 
-  /// Conta programas/dias/histórico a partir do conteúdo bruto. Não lança:
-  /// um valor corrompido aqui só zera a contagem (a validação rejeita depois).
+  /// Conta programas/dias/histórico/pesagens/medidas/fotos a partir do
+  /// conteúdo bruto. Não lança: um valor corrompido aqui só zera a contagem
+  /// (a validação rejeita depois).
   factory BackupArquivo.deDados({
     required String json,
     required Map<String, String> dados,
     String? versaoApp,
     DateTime? exportadoEm,
   }) {
-    var nProg = 0, nDias = 0, nHist = 0;
+    var nProg = 0, nDias = 0, nHist = 0, nPes = 0, nMed = 0, nFot = 0;
     try {
       final lista = jsonDecode(dados['programas_v3'] ?? '[]') as List;
       nProg = lista.length;
@@ -750,6 +901,15 @@ class BackupArquivo {
     try {
       nHist = (jsonDecode(dados['historico_v2'] ?? '[]') as List).length;
     } catch (_) {}
+    try {
+      nPes = (jsonDecode(dados['pesagens_v1'] ?? '[]') as List).length;
+    } catch (_) {}
+    try {
+      nMed = (jsonDecode(dados['medidas_v1'] ?? '[]') as List).length;
+    } catch (_) {}
+    try {
+      nFot = (jsonDecode(dados['fotos_v1'] ?? '[]') as List).length;
+    } catch (_) {}
     return BackupArquivo(
       json: json,
       dados: Map<String, String>.from(dados),
@@ -758,9 +918,15 @@ class BackupArquivo {
       nProgramas: nProg,
       nDias: nDias,
       nHistorico: nHist,
+      nPesagens: nPes,
+      nMedidas: nMed,
+      nFotos: nFot,
       temPerfil: dados.containsKey('perfil_v1'),
       temEquipamentos: dados.containsKey('equipamentos_v1'),
       temSessao: dados.containsKey('sessao_ativa'),
+      temPesagens: dados.containsKey('pesagens_v1'),
+      temMedidas: dados.containsKey('medidas_v1'),
+      temFotos: dados.containsKey('fotos_v1'),
     );
   }
 
@@ -774,6 +940,9 @@ class BackupArquivo {
     if (temPerfil) partes.add('perfil');
     if (temEquipamentos) partes.add('equipamentos');
     if (temSessao) partes.add('sessão em andamento');
+    if (nPesagens > 0) partes.add('$nPesagens pesagem(ns)');
+    if (nMedidas > 0) partes.add('$nMedidas medida(s)');
+    if (nFotos > 0) partes.add('$nFotos foto(s)');
     return partes.join(', ');
   }
 
@@ -783,7 +952,13 @@ class BackupArquivo {
     final quando =
         exportadoEm == null ? 'data desconhecida' : fmtData(exportadoEm!.toIso8601String());
     final versao = versaoApp == null ? '' : ' (app $versaoApp)';
-    return 'Backup de $quando$versao:\n$resumo.\n\nIsso substitui seus treinos e histórico atuais. O backup automático guarda os dados de agora — dá para desfazer em "Restaurar backup automático".';
+    var texto =
+        'Backup de $quando$versao:\n$resumo.\n\nIsso substitui seus treinos e histórico atuais. O backup automático guarda os dados de agora — dá para desfazer em "Restaurar backup automático".';
+    if (temFotos) {
+      texto +=
+          '\n\nAs fotos em si não vão no arquivo — só a lista delas. Se o app for reinstalado, os arquivos das fotos precisam ser adicionados de novo; pesagens e medidas são restauradas.';
+    }
+    return texto;
   }
 }
 
@@ -808,6 +983,11 @@ class AppState extends ChangeNotifier {
   /// Perfil do aluno (opcional) e equipamentos marcados (opcional, vazio = sem filtro).
   PerfilUsuario perfil = PerfilUsuario.vazio();
   List<String> equipamentos = [];
+
+  /// Evolução (tudo local e opcional): pesagens, medidas e fotos.
+  List<Pesagem> pesagens = [];
+  List<Medida> medidas = [];
+  List<FotoEvolucao> fotos = [];
 
   bool get groqEmbutida => kGroqEmbutida.isNotEmpty;
   String get groqKeyEfetiva => groqEmbutida ? kGroqEmbutida : groqKey;
@@ -857,6 +1037,38 @@ class AppState extends ChangeNotifier {
       if (eq != null) {
         equipamentos =
             (jsonDecode(eq) as List).map((e) => '$e').toList();
+      }
+    } catch (_) {}
+    // Evolução (pesagens, medidas, fotos): erro de leitura não apaga nada.
+    try {
+      final pe = p.getString('pesagens_v1');
+      if (pe != null) {
+        pesagens = (jsonDecode(pe) as List)
+            .map((e) => Pesagem.fromJson(Map<String, dynamic>.from(e as Map)))
+            .where((x) => x.peso > 0 && x.data.isNotEmpty)
+            .toList()
+          ..sort((a, b) => a.data.compareTo(b.data));
+      }
+    } catch (_) {}
+    try {
+      final me = p.getString('medidas_v1');
+      if (me != null) {
+        medidas = (jsonDecode(me) as List)
+            .map((e) => Medida.fromJson(Map<String, dynamic>.from(e as Map)))
+            .where((x) => x.temAlguma && x.data.isNotEmpty)
+            .toList()
+          ..sort((a, b) => a.data.compareTo(b.data));
+      }
+    } catch (_) {}
+    try {
+      final fo = p.getString('fotos_v1');
+      if (fo != null) {
+        fotos = (jsonDecode(fo) as List)
+            .map((e) =>
+                FotoEvolucao.fromJson(Map<String, dynamic>.from(e as Map)))
+            .where((x) => x.arquivo.isNotEmpty && x.data.isNotEmpty)
+            .toList()
+          ..sort((a, b) => a.data.compareTo(b.data));
       }
     } catch (_) {}
     // Programas: decodifica o principal; se CORROMPIDO (exceção), tenta o
@@ -1039,6 +1251,220 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  // ---------- Evolução ----------
+
+  /// Salva pesagens, medidas e fotos (chaves próprias, fora do backup
+  /// automático de programas/histórico).
+  Future<void> salvarEvolucao() async {
+    final p = await SharedPreferences.getInstance();
+    await p.setString(
+        'pesagens_v1', jsonEncode(pesagens.map((x) => x.toJson()).toList()));
+    await p.setString(
+        'medidas_v1', jsonEncode(medidas.map((x) => x.toJson()).toList()));
+    await p.setString(
+        'fotos_v1', jsonEncode(fotos.map((x) => x.toJson()).toList()));
+    notifyListeners();
+  }
+
+  /// Registra a pesagem de hoje (substitui a pesagem do mesmo dia, se houver)
+  /// e mantém o peso do perfil sincronizado (a IA usa esse campo).
+  Future<void> registrarPesagem(double peso) async {
+    final hoje = DateTime.now();
+    final dia = DateTime(hoje.year, hoje.month, hoje.day);
+    pesagens.removeWhere((x) {
+      final d = DateTime.tryParse(x.data);
+      return d != null &&
+          d.year == dia.year &&
+          d.month == dia.month &&
+          d.day == dia.day;
+    });
+    pesagens.add(Pesagem(data: hoje.toIso8601String(), peso: peso));
+    pesagens.sort((a, b) => a.data.compareTo(b.data));
+    perfil = PerfilUsuario(
+      alturaCm: perfil.alturaCm,
+      pesoKg: peso,
+      sexo: perfil.sexo,
+      idade: perfil.idade,
+      objetivo: perfil.objetivo,
+      nivel: perfil.nivel,
+    );
+    final p = await SharedPreferences.getInstance();
+    await p.setString('perfil_v1', jsonEncode(perfil.toJson()));
+    await salvarEvolucao();
+  }
+
+  Future<void> removerPesagem(Pesagem x) async {
+    pesagens.remove(x);
+    await salvarEvolucao();
+  }
+
+  Future<void> adicionarMedida(Medida m) async {
+    medidas.add(m);
+    medidas.sort((a, b) => a.data.compareTo(b.data));
+    await salvarEvolucao();
+  }
+
+  Future<void> removerMedida(Medida m) async {
+    medidas.remove(m);
+    await salvarEvolucao();
+  }
+
+  /// Última pesagem registrada em (ou antes de) uma data. null se não há.
+  double? pesoNaData(String iso) {
+    final alvo = DateTime.tryParse(iso);
+    if (alvo == null) return null;
+    double? peso;
+    for (final p in pesagens) {
+      final d = DateTime.tryParse(p.data);
+      if (d != null && !d.isAfter(alvo)) peso = p.peso;
+    }
+    return peso;
+  }
+
+  /// Melhor carga já registrada no histórico para um exercício (pelo nome).
+  /// null se o exercício nunca foi feito com carga.
+  double? melhorCarga(String nome) {
+    final alvo = nome.toLowerCase().trim();
+    double? melhor;
+    for (final s in historico) {
+      for (final item in s.itens) {
+        if (item.nome.toLowerCase().trim() == alvo && item.carga > 0) {
+          if (melhor == null || item.carga > melhor) melhor = item.carga;
+        }
+      }
+    }
+    return melhor;
+  }
+
+  /// Recordes batidos por uma sessão NOVA: compara cada item com o melhor
+  /// anterior no histórico. Chamar ANTES de adicionar a sessão ao histórico.
+  List<Recorde> detectarRecordes(List<SessaoItem> itens) {
+    final out = <Recorde>[];
+    final vistos = <String>{};
+    for (final item in itens) {
+      final chave = item.nome.toLowerCase().trim();
+      if (chave.isEmpty || item.carga <= 0 || vistos.contains(chave)) {
+        continue;
+      }
+      vistos.add(chave);
+      final anterior = melhorCarga(item.nome);
+      if (anterior == null || item.carga > anterior) {
+        out.add(Recorde(
+            nome: item.nome,
+            cargaAnterior: anterior ?? 0,
+            cargaNova: item.carga));
+      }
+    }
+    return out;
+  }
+
+  /// Todos os recordes pessoais: melhor carga de cada exercício + a data.
+  /// Calculado do histórico; nada é guardado em separado.
+  List<({String nome, double carga, String data})> get recordes {
+    final melhor = <String, double>{};
+    final dataMelhor = <String, String>{};
+    final nomes = <String, String>{};
+    for (final s in historico) {
+      for (final item in s.itens) {
+        if (item.carga <= 0) continue;
+        final chave = item.nome.toLowerCase().trim();
+        nomes[chave] = item.nome;
+        final atual = melhor[chave];
+        if (atual == null || item.carga > atual) {
+          melhor[chave] = item.carga;
+          dataMelhor[chave] = s.data;
+        }
+      }
+    }
+    final lista = melhor.keys
+        .map((k) => (nome: nomes[k]!, carga: melhor[k]!, data: dataMelhor[k]!))
+        .toList()
+      ..sort((a, b) => a.nome.toLowerCase().compareTo(b.nome.toLowerCase()));
+    return lista;
+  }
+
+  /// Melhor carga por dia para um exercício (para o gráfico): lista ordenada
+  /// de (dia, carga máxima do dia).
+  List<MapEntry<DateTime, double>> serieCargaPorDia(String nome) {
+    final alvo = nome.toLowerCase().trim();
+    final porDia = <String, double>{};
+    for (final s in historico) {
+      final d = DateTime.tryParse(s.data);
+      if (d == null) continue;
+      final dia = DateTime(d.year, d.month, d.day);
+      for (final item in s.itens) {
+        if (item.nome.toLowerCase().trim() == alvo && item.carga > 0) {
+          final chave = dia.toIso8601String();
+          final atual = porDia[chave];
+          if (atual == null || item.carga > atual) porDia[chave] = item.carga;
+        }
+      }
+    }
+    final lista = porDia.entries
+        .map((e) => MapEntry(DateTime.parse(e.key), e.value))
+        .toList()
+      ..sort((a, b) => a.key.compareTo(b.key));
+    return lista;
+  }
+
+  /// Sessões registradas nos últimos 30 dias.
+  int get sessoesUltimos30Dias {
+    final corte = DateTime.now().subtract(const Duration(days: 30));
+    var n = 0;
+    for (final s in historico) {
+      final d = DateTime.tryParse(s.data);
+      if (d != null && d.isAfter(corte)) n++;
+    }
+    return n;
+  }
+
+  /// Volume do mês (soma de carga × séries de cada item). As repetições não
+  /// ficam no histórico, então o volume é carga × séries — e é rotulado assim
+  /// na tela para não enganar ninguém.
+  double volumeNoMes(DateTime mes) {
+    var total = 0.0;
+    for (final s in historico) {
+      final d = DateTime.tryParse(s.data);
+      if (d == null || d.year != mes.year || d.month != mes.month) continue;
+      for (final item in s.itens) {
+        total += item.carga * item.series;
+      }
+    }
+    return total;
+  }
+
+  /// Pasta onde vivem as fotos de evolução (criada se não existir).
+  Future<Directory> dirFotos() async {
+    final base = await getApplicationDocumentsDirectory();
+    final dir = Directory('${base.path}/fotos_evolucao');
+    if (!await dir.exists()) await dir.create(recursive: true);
+    return dir;
+  }
+
+  Future<File> arquivoFoto(FotoEvolucao f) async {
+    final dir = await dirFotos();
+    return File('${dir.path}/${f.arquivo}');
+  }
+
+  /// true se o arquivo da foto ainda existe no aparelho (num backup
+  /// importado após reinstalar, o registro existe mas o arquivo não).
+  Future<bool> fotoExiste(FotoEvolucao f) async {
+    try {
+      return await (await arquivoFoto(f)).exists();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> removerFoto(FotoEvolucao f) async {
+    fotos.remove(f);
+    await salvarEvolucao();
+    try {
+      final arq = await arquivoFoto(f);
+      if (await arq.exists()) await arq.delete();
+    } catch (_) {}
+  }
+
   Future<void> salvarConfig({
     required String novoProvedor,
     required String chaveGemini,
@@ -1211,6 +1637,22 @@ class AppState extends ChangeNotifier {
       if (dados.containsKey('sessao_ativa')) {
         Map<String, dynamic>.from(jsonDecode(dados['sessao_ativa']!) as Map);
       }
+      if (dados.containsKey('pesagens_v1')) {
+        (jsonDecode(dados['pesagens_v1']!) as List)
+            .map((e) => Pesagem.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+      }
+      if (dados.containsKey('medidas_v1')) {
+        (jsonDecode(dados['medidas_v1']!) as List)
+            .map((e) => Medida.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+      }
+      if (dados.containsKey('fotos_v1')) {
+        (jsonDecode(dados['fotos_v1']!) as List)
+            .map((e) =>
+                FotoEvolucao.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+      }
     } catch (_) {
       throw const FormatException(
           'O arquivo está corrompido ou não é um backup do Treino AI.');
@@ -1255,6 +1697,35 @@ class AppState extends ChangeNotifier {
       sessaoAtiva = Map<String, dynamic>.from(
           jsonDecode(bak.dados['sessao_ativa']!) as Map);
       await p.setString('sessao_ativa', bak.dados['sessao_ativa']!);
+    }
+    // Evolução: pesagens e medidas são restauradas por inteiro. As fotos
+    // voltam só como registro — os arquivos em si não vão no backup; se o
+    // app foi reinstalado, a tela de Evolução avisa e pula os arquivos
+    // que não existem mais.
+    if (bak.dados.containsKey('pesagens_v1')) {
+      pesagens = (jsonDecode(bak.dados['pesagens_v1']!) as List)
+          .map((e) => Pesagem.fromJson(Map<String, dynamic>.from(e as Map)))
+          .where((x) => x.peso > 0 && x.data.isNotEmpty)
+          .toList()
+        ..sort((a, b) => a.data.compareTo(b.data));
+      await p.setString('pesagens_v1', bak.dados['pesagens_v1']!);
+    }
+    if (bak.dados.containsKey('medidas_v1')) {
+      medidas = (jsonDecode(bak.dados['medidas_v1']!) as List)
+          .map((e) => Medida.fromJson(Map<String, dynamic>.from(e as Map)))
+          .where((x) => x.temAlguma && x.data.isNotEmpty)
+          .toList()
+        ..sort((a, b) => a.data.compareTo(b.data));
+      await p.setString('medidas_v1', bak.dados['medidas_v1']!);
+    }
+    if (bak.dados.containsKey('fotos_v1')) {
+      fotos = (jsonDecode(bak.dados['fotos_v1']!) as List)
+          .map((e) =>
+              FotoEvolucao.fromJson(Map<String, dynamic>.from(e as Map)))
+          .where((x) => x.arquivo.isNotEmpty && x.data.isNotEmpty)
+          .toList()
+        ..sort((a, b) => a.data.compareTo(b.data));
+      await p.setString('fotos_v1', bak.dados['fotos_v1']!);
     }
     notifyListeners();
   }
@@ -2011,6 +2482,43 @@ Widget entradaAnimada({required int indice, required Widget filho}) {
 void aviso(BuildContext context, String texto) {
   if (!context.mounted) return;
   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(texto)));
+}
+
+/// Comemora os recordes batidos numa sessão (diálogo com troféu). Nada se
+/// o treino não bateu recorde nenhum.
+Future<void> mostrarRecordes(BuildContext context, List<Recorde> prs) async {
+  if (prs.isEmpty || !context.mounted) return;
+  await showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      backgroundColor: kFundoCard,
+      title: const Row(
+        children: [
+          Icon(Icons.emoji_events, color: Colors.amber),
+          SizedBox(width: 8),
+          Text('Novo recorde!'),
+        ],
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: prs
+            .map((r) => Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(r.cargaAnterior > 0
+                      ? '${r.nome}: ${fmtCarga(r.cargaAnterior)} kg → ${fmtCarga(r.cargaNova)} kg'
+                      : '${r.nome}: ${fmtCarga(r.cargaNova)} kg (primeiro registro)'),
+                ))
+            .toList(),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Boa!'),
+        ),
+      ],
+    ),
+  );
 }
 
 String mensagemErro(Object e) {
@@ -3943,6 +4451,8 @@ class _TreinoScreenState extends State<TreinoScreen> {
       aviso(context, 'Marque ao menos uma série para registrar.');
       return;
     }
+    // Recordes: comparar ANTES de adicionar a sessão ao histórico.
+    final prs = appState.detectarRecordes(itens);
     final agora = DateTime.now().toIso8601String();
     appState.historico.add(Sessao(
       id: novoId(),
@@ -3955,7 +4465,13 @@ class _TreinoScreenState extends State<TreinoScreen> {
     _feitas.clear();
     _fecharDescanso();
     await appState.salvar();
-    if (mounted) aviso(context, 'Treino registrado no histórico!');
+    if (mounted) {
+      if (prs.isNotEmpty) {
+        await mostrarRecordes(context, prs);
+      } else {
+        aviso(context, 'Treino registrado no histórico!');
+      }
+    }
   }
 
   // ---------- IA ----------
@@ -4488,7 +5004,9 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
 
   bool _temProgresso() => _feitas.values.any((v) => v > 0);
 
-  Future<void> _registrar(Treino t) async {
+  /// Registra a sessão no histórico e devolve os recordes batidos (para a
+  /// comemoração). Lista vazia se não houve progresso ou recorde.
+  Future<List<Recorde>> _registrar(Treino t) async {
     final itens = <SessaoItem>[];
     for (final ex in t.exercicios) {
       final f = _feitas[ex] ?? 0;
@@ -4496,7 +5014,9 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
         itens.add(SessaoItem(nome: ex.nome, carga: ex.carga, series: f));
       }
     }
-    if (itens.isEmpty) return;
+    if (itens.isEmpty) return [];
+    // Recordes: comparar ANTES de adicionar a sessão ao histórico.
+    final prs = appState.detectarRecordes(itens);
     final agora = DateTime.now().toIso8601String();
     appState.historico.add(Sessao(
       id: novoId(),
@@ -4508,6 +5028,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
     t.ultimoTreino = agora;
     await appState.salvar();
     await appState.limparSessaoAtiva();
+    return prs;
   }
 
   Future<void> _finalizar(Treino t) async {
@@ -4520,9 +5041,14 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
       }
       return;
     }
-    await _registrar(t);
+    final prs = await _registrar(t);
     if (!mounted) return;
-    aviso(context, 'Treino concluído e registrado!');
+    if (prs.isNotEmpty) {
+      await mostrarRecordes(context, prs);
+      if (!mounted) return;
+    } else {
+      aviso(context, 'Treino concluído e registrado!');
+    }
     Navigator.pop(context);
   }
 
@@ -4562,9 +5088,14 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
       if (!mounted) return;
       Navigator.pop(context);
     } else if (r == 'registrar') {
-      await _registrar(t);
+      final prs = await _registrar(t);
       if (!mounted) return;
-      aviso(context, 'Treino registrado no histórico!');
+      if (prs.isNotEmpty) {
+        await mostrarRecordes(context, prs);
+        if (!mounted) return;
+      } else {
+        aviso(context, 'Treino registrado no histórico!');
+      }
       Navigator.pop(context);
     }
   }
@@ -6270,6 +6801,768 @@ class _CatalogoDetalheScreenState extends State<CatalogoDetalheScreen> {
   }
 }
 
+/// Um ponto do gráfico de evolução (data + valor).
+class _PontoGrafico {
+  final DateTime data;
+  final double valor;
+  const _PontoGrafico(this.data, this.valor);
+}
+
+/// Gráfico de linha simples (CustomPainter, sem dependência nova).
+/// Recebe pontos ordenados por data; com um só ponto, desenha só o ponto.
+class _GraficoLinhaPainter extends CustomPainter {
+  final List<_PontoGrafico> pontos;
+
+  _GraficoLinhaPainter({required this.pontos});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (pontos.isEmpty) return;
+    const padL = 44.0, padR = 10.0, padT = 12.0, padB = 24.0;
+    final w = size.width - padL - padR;
+    final h = size.height - padT - padB;
+    var minY = pontos.map((p) => p.valor).reduce((a, b) => a < b ? a : b);
+    var maxY = pontos.map((p) => p.valor).reduce((a, b) => a > b ? a : b);
+    if ((maxY - minY).abs() < 0.001) {
+      minY -= 1;
+      maxY += 1;
+    }
+    final folga = (maxY - minY) * 0.1;
+    minY -= folga;
+    maxY += folga;
+    final inicio = pontos.first.data;
+    final fim = pontos.last.data;
+    var span = fim.difference(inicio).inMilliseconds.toDouble();
+    if (span <= 0) span = 1;
+    double px(DateTime d) =>
+        padL + (d.difference(inicio).inMilliseconds / span) * w;
+    double py(double v) => padT + h - ((v - minY) / (maxY - minY)) * h;
+
+    void rotulo(String texto, Offset pos) {
+      final tp = TextPainter(
+        text: TextSpan(
+            text: texto,
+            style: const TextStyle(color: Colors.white54, fontSize: 10)),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(canvas, pos);
+    }
+
+    final grade = Paint()..color = Colors.white12..strokeWidth = 1;
+    for (var i = 0; i <= 3; i++) {
+      final v = minY + (maxY - minY) * i / 3;
+      final y = py(v);
+      canvas.drawLine(Offset(padL, y), Offset(size.width - padR, y), grade);
+      rotulo(fmtCarga(v), Offset(4, y - 6));
+    }
+    String dd(DateTime d) =>
+        '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}';
+    rotulo(dd(inicio), Offset(px(inicio) - 12, size.height - 16));
+    if (fim != inicio) {
+      rotulo(dd(fim), Offset(px(fim) - 26, size.height - 16));
+    }
+
+    final linha = Paint()
+      ..color = Colors.cyanAccent
+      ..strokeWidth = 2.5
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+    final caminho = Path();
+    for (var i = 0; i < pontos.length; i++) {
+      final o = Offset(px(pontos[i].data), py(pontos[i].valor));
+      if (i == 0) {
+        caminho.moveTo(o.dx, o.dy);
+      } else {
+        caminho.lineTo(o.dx, o.dy);
+      }
+    }
+    canvas.drawPath(caminho, linha);
+    final ponto = Paint()..color = Colors.cyanAccent..style = PaintingStyle.fill;
+    for (final p in pontos) {
+      canvas.drawCircle(Offset(px(p.data), py(p.valor)), 4, ponto);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _GraficoLinhaPainter old) =>
+      old.pontos != pontos;
+}
+
+/// Tela de evolução: recordes, gráfico por exercício, peso, medidas e fotos.
+/// Tudo é calculado dos dados locais — nada sai do aparelho.
+class EvolucaoScreen extends StatefulWidget {
+  const EvolucaoScreen({super.key});
+
+  @override
+  State<EvolucaoScreen> createState() => _EvolucaoScreenState();
+}
+
+class _EvolucaoScreenState extends State<EvolucaoScreen> {
+  String? _exercicioGrafico;
+  // Arquivo de cada foto (null = registro existe mas o arquivo não está
+  // mais no aparelho, ex.: backup importado após reinstalar).
+  Map<String, File?> _arquivoPorId = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _carregarArquivosFotos();
+  }
+
+  Future<void> _carregarArquivosFotos() async {
+    final mapa = <String, File?>{};
+    for (final f in appState.fotos) {
+      mapa[f.id] =
+          await appState.fotoExiste(f) ? await appState.arquivoFoto(f) : null;
+    }
+    if (mounted) setState(() => _arquivoPorId = mapa);
+  }
+
+  Widget _secao(String titulo) => Padding(
+        padding: const EdgeInsets.only(top: 24, bottom: 8),
+        child: Text(titulo,
+            style: const TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+                color: Colors.cyanAccent)),
+      );
+
+  Widget _cartao(Widget filho) => Card(
+        color: kFundoCard,
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        child: Padding(padding: const EdgeInsets.all(16), child: filho),
+      );
+
+  Widget _grafico(List<_PontoGrafico> pontos) {
+    if (pontos.isEmpty) {
+      return const SizedBox(
+        height: 80,
+        child: Center(
+          child: Text('Sem dados suficientes para o gráfico.',
+              style: TextStyle(color: Colors.white54)),
+        ),
+      );
+    }
+    return SizedBox(
+      height: 200,
+      width: double.infinity,
+      child: CustomPaint(painter: _GraficoLinhaPainter(pontos: pontos)),
+    );
+  }
+
+  // ---------- Peso ----------
+
+  Future<void> _registrarPesagem() async {
+    final atual =
+        appState.pesagens.isEmpty ? appState.perfil.pesoKg : appState.pesagens.last.peso;
+    final controller = TextEditingController(
+        text: atual == null ? '' : fmtCarga(atual));
+    final r = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: kFundoCard,
+        title: const Text('Registrar pesagem'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          keyboardType:
+              const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(
+              hintText: 'Peso em kg', suffixText: 'kg'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancelar',
+                style: TextStyle(color: Colors.white54)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, controller.text.trim()),
+            child: const Text('Salvar'),
+          ),
+        ],
+      ),
+    );
+    if (r == null || !mounted) return;
+    final v = double.tryParse(r.replaceAll(',', '.'));
+    if (v == null || v <= 0 || v > 500) {
+      aviso(context, 'Peso inválido. Use um valor em kg, ex.: 86,5.');
+      return;
+    }
+    await appState.registrarPesagem(v);
+    if (mounted) {
+      setState(() {});
+      aviso(context, 'Pesagem registrada: ${fmtCarga(v)} kg.');
+    }
+  }
+
+  // ---------- Medidas ----------
+
+  Future<void> _adicionarMedidas() async {
+    final ctrls = {for (final c in kCamposMedida) c: TextEditingController()};
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: kFundoCard,
+        title: const Text('Adicionar medidas'),
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: kCamposMedida
+              .map((c) => Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: TextField(
+                      controller: ctrls[c],
+                      keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true),
+                      decoration: InputDecoration(
+                          labelText: '$c (cm)', suffixText: 'cm'),
+                    ),
+                  ))
+              .toList(),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancelar',
+                style: TextStyle(color: Colors.white54)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Salvar'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    double? ler(String c) {
+      final v =
+          double.tryParse((ctrls[c]?.text ?? '').replaceAll(',', '.'));
+      return (v != null && v > 0 && v < 300) ? v : null;
+    }
+
+    final m = Medida(
+      data: DateTime.now().toIso8601String(),
+      peito: ler('Peito'),
+      cintura: ler('Cintura'),
+      braco: ler('Braço'),
+      coxa: ler('Coxa'),
+      quadril: ler('Quadril'),
+    );
+    if (!m.temAlguma) {
+      aviso(context, 'Preencha ao menos uma medida.');
+      return;
+    }
+    await appState.adicionarMedida(m);
+    if (mounted) {
+      setState(() {});
+      aviso(context, 'Medidas registradas!');
+    }
+  }
+
+  // ---------- Fotos ----------
+
+  Future<void> _adicionarFoto() async {
+    final origem = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: kFundoCard,
+      builder: (context) => Wrap(
+        children: [
+          ListTile(
+            leading: const Icon(Icons.camera_alt, color: Colors.cyanAccent),
+            title: const Text('Tirar foto'),
+            onTap: () => Navigator.pop(context, 'camera'),
+          ),
+          ListTile(
+            leading:
+                const Icon(Icons.photo_library, color: Colors.blueAccent),
+            title: const Text('Escolher da galeria'),
+            onTap: () => Navigator.pop(context, 'galeria'),
+          ),
+        ],
+      ),
+    );
+    if (origem == null || !mounted) return;
+    XFile? foto;
+    try {
+      foto = await ImagePicker().pickImage(
+        source:
+            origem == 'camera' ? ImageSource.camera : ImageSource.gallery,
+        imageQuality: 85,
+        maxWidth: 1400,
+        maxHeight: 1400,
+      );
+    } catch (_) {
+      if (mounted) aviso(context, 'Não consegui abrir a câmera/galeria.');
+      return;
+    }
+    if (foto == null || !mounted) return;
+    try {
+      final id = novoId();
+      final dir = await appState.dirFotos();
+      await File(foto.path).copy('${dir.path}/$id.jpg');
+      appState.fotos.add(FotoEvolucao(
+          id: id, data: DateTime.now().toIso8601String(), arquivo: '$id.jpg'));
+      appState.fotos.sort((a, b) => a.data.compareTo(b.data));
+      await appState.salvarEvolucao();
+    } catch (_) {
+      if (mounted) aviso(context, 'Não consegui salvar a foto.');
+      return;
+    }
+    await _carregarArquivosFotos();
+    if (mounted) aviso(context, 'Foto adicionada!');
+  }
+
+  void _verFoto(FotoEvolucao f) {
+    final arq = _arquivoPorId[f.id];
+    if (arq == null) return;
+    final peso = appState.pesoNaData(f.data);
+    showDialog<void>(
+      context: context,
+      builder: (context) => Dialog(
+        backgroundColor: kFundoCard,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Image.file(arq,
+                    height: 320, width: double.infinity, fit: BoxFit.contain),
+              ),
+              const SizedBox(height: 8),
+              Text(fmtDia(f.data),
+                  style: const TextStyle(fontWeight: FontWeight.bold)),
+              if (peso != null)
+                Text('Peso: ${fmtCarga(peso)} kg',
+                    style: const TextStyle(color: Colors.white54)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _excluirFoto(FotoEvolucao f) async {
+    final ok = await confirmar(
+        context, 'Excluir foto', 'Excluir a foto de ${fmtDia(f.data)}?');
+    if (!ok) return;
+    await appState.removerFoto(f);
+    await _carregarArquivosFotos();
+  }
+
+  Widget _fotoDropdown(String rotulo, FotoEvolucao valor,
+      List<FotoEvolucao> opcoes, void Function(FotoEvolucao?) aoMudar) {
+    return Row(
+      children: [
+        SizedBox(
+          width: 64,
+          child: Text(rotulo,
+              style: const TextStyle(fontWeight: FontWeight.bold)),
+        ),
+        Expanded(
+          child: DropdownButton<FotoEvolucao>(
+            value: valor,
+            isExpanded: true,
+            items: opcoes
+                .map((f) => DropdownMenuItem(
+                    value: f, child: Text(fmtDia(f.data))))
+                .toList(),
+            onChanged: aoMudar,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _fotoComparacao(FotoEvolucao f) {
+    final arq = _arquivoPorId[f.id];
+    final peso = appState.pesoNaData(f.data);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (arq != null)
+          ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child:
+                Image.file(arq, height: 180, width: double.infinity, fit: BoxFit.cover),
+          )
+        else
+          const SizedBox(
+            height: 180,
+            child: Center(
+              child: Text('Arquivo não encontrado',
+                  style: TextStyle(color: Colors.white54)),
+            ),
+          ),
+        const SizedBox(height: 4),
+        Text(fmtDia(f.data),
+            style: const TextStyle(fontWeight: FontWeight.bold)),
+        if (peso != null)
+          Text('${fmtCarga(peso)} kg',
+              style: const TextStyle(color: Colors.white54)),
+      ],
+    );
+  }
+
+  Future<void> _compararFotos() async {
+    final comArquivo = appState.fotos
+        .where((f) => _arquivoPorId[f.id] != null)
+        .toList();
+    if (comArquivo.length < 2) {
+      aviso(context, 'Adicione ao menos duas fotos para comparar.');
+      return;
+    }
+    var antes = comArquivo.first;
+    var depois = comArquivo.last;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialog) => AlertDialog(
+          backgroundColor: kFundoCard,
+          title: const Text('Antes / Depois'),
+          scrollable: true,
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _fotoDropdown('Antes', antes, comArquivo,
+                  (v) => setDialog(() => antes = v ?? antes)),
+              const SizedBox(height: 8),
+              _fotoDropdown('Depois', depois, comArquivo,
+                  (v) => setDialog(() => depois = v ?? depois)),
+              const SizedBox(height: 12),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: _fotoComparacao(antes)),
+                  const SizedBox(width: 8),
+                  Expanded(child: _fotoComparacao(depois)),
+                ],
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Fechar'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ---------- Tela ----------
+
+  @override
+  Widget build(BuildContext context) {
+    final recs = appState.recordes;
+    final nomes = recs.map((r) => r.nome).toList();
+    final exGrafico = (_exercicioGrafico != null &&
+            nomes.contains(_exercicioGrafico))
+        ? _exercicioGrafico!
+        : (nomes.isEmpty ? null : nomes.first);
+    final serie = exGrafico == null
+        ? <MapEntry<DateTime, double>>[]
+        : appState.serieCargaPorDia(exGrafico);
+    final pontosCarga = serie
+        .map((e) => _PontoGrafico(e.key, e.value))
+        .toList();
+    final agora = DateTime.now();
+    final volume = appState.volumeNoMes(agora);
+    final pesagens = appState.pesagens;
+    final pontosPeso = pesagens
+        .map((p) => _PontoGrafico(
+            DateTime.tryParse(p.data) ?? agora, p.peso))
+        .toList();
+    final faltando =
+        appState.fotos.where((f) => _arquivoPorId[f.id] == null).length;
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Evolução')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _cartao(
+            Row(
+              children: [
+                Expanded(
+                  child: _resumoItem('Treinos\n(30 dias)',
+                      '${appState.sessoesUltimos30Dias}'),
+                ),
+                Expanded(
+                  child: _resumoItem(
+                      'Total de\ntreinos', '${appState.historico.length}'),
+                ),
+                Expanded(
+                  child: _resumoItem('Volume no mês\n(carga × séries)',
+                      '${fmtCarga(volume)} kg'),
+                ),
+              ],
+            ),
+          ),
+          _secao('Meus recordes'),
+          if (recs.isEmpty)
+            const Text(
+                'Nenhum recorde ainda — finalize um treino com carga para registrar o primeiro.',
+                style: TextStyle(color: Colors.white54))
+          else
+            _cartao(
+              Column(
+                children: recs
+                    .map((r) => ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.emoji_events,
+                              color: Colors.amber),
+                          title: Text(r.nome),
+                          subtitle: Text(fmtDia(r.data)),
+                          trailing: Text('${fmtCarga(r.carga)} kg',
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.cyanAccent)),
+                        ))
+                    .toList(),
+              ),
+            ),
+          _secao('Evolução por exercício'),
+          if (nomes.isEmpty)
+            const Text('Sem cargas no histórico ainda.',
+                style: TextStyle(color: Colors.white54))
+          else
+            _cartao(
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  DropdownButton<String>(
+                    value: exGrafico,
+                    isExpanded: true,
+                    items: nomes
+                        .map((n) =>
+                            DropdownMenuItem(value: n, child: Text(n)))
+                        .toList(),
+                    onChanged: (v) => setState(() => _exercicioGrafico = v),
+                  ),
+                  const SizedBox(height: 8),
+                  _grafico(pontosCarga),
+                  if (serie.length >= 2)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(
+                        'De ${fmtCarga(serie.first.value)} kg para ${fmtCarga(serie.last.value)} kg '
+                        '(${serie.last.value >= serie.first.value ? '+' : ''}${fmtCarga(serie.last.value - serie.first.value)} kg)',
+                        style: const TextStyle(color: Colors.white70),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          _secao('Peso'),
+          _cartao(
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        pesagens.isEmpty
+                            ? 'Nenhuma pesagem registrada.'
+                            : 'Último: ${fmtCarga(pesagens.last.peso)} kg em ${fmtDia(pesagens.last.data)}'
+                                '${pesagens.length > 1 ? ' (${pesagens.last.peso >= pesagens.first.peso ? '+' : ''}${fmtCarga(pesagens.last.peso - pesagens.first.peso)} kg desde o início)' : ''}',
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                    FilledButton(
+                      onPressed: _registrarPesagem,
+                      child: const Text('Registrar'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                _grafico(pontosPeso),
+                if (pesagens.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  ...pesagens.reversed.take(5).map((p) => ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: Text('${fmtCarga(p.peso)} kg'),
+                        subtitle: Text(fmtDia(p.data)),
+                        trailing: IconButton(
+                          icon: const Icon(Icons.delete_outline,
+                              color: Colors.white54),
+                          onPressed: () async {
+                            final ok = await confirmar(context,
+                                'Excluir pesagem', 'Excluir a pesagem de ${fmtDia(p.data)}?');
+                            if (ok) {
+                              await appState.removerPesagem(p);
+                              if (mounted) setState(() {});
+                            }
+                          },
+                        ),
+                      )),
+                ],
+              ],
+            ),
+          ),
+          _secao('Medidas'),
+          _cartao(
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ...kCamposMedida.map((c) => _linhaMedida(c)),
+                const SizedBox(height: 12),
+                FilledButton(
+                  onPressed: _adicionarMedidas,
+                  child: const Text('Adicionar medidas'),
+                ),
+                if (appState.medidas.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  ...appState.medidas.reversed.take(5).map((m) => ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: Text(_resumoMedida(m)),
+                        subtitle: Text(fmtDia(m.data)),
+                        trailing: IconButton(
+                          icon: const Icon(Icons.delete_outline,
+                              color: Colors.white54),
+                          onPressed: () async {
+                            final ok = await confirmar(context,
+                                'Excluir medidas', 'Excluir as medidas de ${fmtDia(m.data)}?');
+                            if (ok) {
+                              await appState.removerMedida(m);
+                              if (mounted) setState(() {});
+                            }
+                          },
+                        ),
+                      )),
+                ],
+              ],
+            ),
+          ),
+          _secao('Fotos — antes / depois'),
+          if (faltando > 0)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(
+                '$faltando foto(s) sem arquivo no aparelho (backup importado após reinstalar). Re-adicione as fotos para vê-las aqui.',
+                style: const TextStyle(color: Colors.amber),
+              ),
+            ),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: _adicionarFoto,
+                  icon: const Icon(Icons.add_a_photo),
+                  label: const Text('Adicionar foto'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _compararFotos,
+                  icon: const Icon(Icons.compare),
+                  label: const Text('Comparar'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (appState.fotos.isEmpty)
+            const Text(
+                'Nenhuma foto ainda. As fotos ficam só no seu celular — nada é enviado para nenhum lugar.',
+                style: TextStyle(color: Colors.white54))
+          else
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              gridDelegate:
+                  const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 3,
+                crossAxisSpacing: 8,
+                mainAxisSpacing: 8,
+              ),
+              itemCount: appState.fotos.length,
+              itemBuilder: (context, i) {
+                final f = appState.fotos[i];
+                final arq = _arquivoPorId[f.id];
+                if (arq == null) {
+                  return Container(
+                    decoration: BoxDecoration(
+                      color: kFundoCard,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Center(
+                      child: Text(fmtDia(f.data),
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                              color: Colors.white54, fontSize: 12)),
+                    ),
+                  );
+                }
+                return GestureDetector(
+                  onTap: () => _verFoto(f),
+                  onLongPress: () => _excluirFoto(f),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.file(arq, fit: BoxFit.cover),
+                  ),
+                );
+              },
+            ),
+          const SizedBox(height: 24),
+        ],
+      ),
+    );
+  }
+
+  Widget _resumoItem(String rotulo, String valor) {
+    return Column(
+      children: [
+        Text(valor,
+            style: const TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+                color: Colors.cyanAccent)),
+        const SizedBox(height: 4),
+        Text(rotulo,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Colors.white54, fontSize: 12)),
+      ],
+    );
+  }
+
+  Widget _linhaMedida(String campo) {
+    double? primeira, ultima;
+    for (final m in appState.medidas) {
+      final v = m.valorDe(campo);
+      if (v == null) continue;
+      primeira ??= v;
+      ultima = v;
+    }
+    if (ultima == null) return const SizedBox.shrink();
+    final delta = (primeira != null && primeira != ultima)
+        ? ' (${ultima > primeira! ? '+' : ''}${fmtCarga(ultima - primeira!)} cm desde o início)'
+        : '';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Text('$campo: ${fmtCarga(ultima)} cm$delta'),
+    );
+  }
+
+  String _resumoMedida(Medida m) {
+    final partes = <String>[];
+    for (final c in kCamposMedida) {
+      final v = m.valorDe(c);
+      if (v != null) partes.add('$c ${fmtCarga(v)}');
+    }
+    return partes.join(' · ');
+  }
+}
+
 class MainShell extends StatelessWidget {
   const MainShell({super.key});
 
@@ -6284,7 +7577,7 @@ class MainShell extends StatelessWidget {
         return Scaffold(
           body: IndexedStack(
             index: aba,
-            children: const [HomeScreen(), GerarScreen()],
+            children: const [HomeScreen(), GerarScreen(), EvolucaoScreen()],
           ),
           bottomNavigationBar: NavigationBar(
             selectedIndex: aba,
@@ -6294,6 +7587,8 @@ class MainShell extends StatelessWidget {
                   icon: Icon(Icons.fitness_center), label: 'Treinos'),
               NavigationDestination(
                   icon: Icon(Icons.auto_awesome), label: 'Gerar com IA'),
+              NavigationDestination(
+                  icon: Icon(Icons.trending_up), label: 'Evolução'),
             ],
           ),
         );
