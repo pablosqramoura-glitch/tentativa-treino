@@ -18,7 +18,7 @@ import 'catalogo_treinos.dart';
 String novoId() => DateTime.now().microsecondsSinceEpoch.toString();
 
 /// Versão do app (manter igual à do pubspec.yaml). Vai no backup em arquivo.
-const String kVersaoApp = '2.5.5';
+const String kVersaoApp = '2.5.6';
 
 /// Identidade visual (redesign 2.5.5): fundo quase preto, cartões grafite e
 /// UM único acento verde-limão. Para ajustar o visual, mexa só aqui e no
@@ -67,6 +67,57 @@ String fmtDia(String? iso) {
   String dois(int n) => n.toString().padLeft(2, '0');
   return '${dois(l.day)}/${dois(l.month)}/${l.year}';
 }
+
+/// Segundos em "mm:ss" (ex.: 90 → "01:30").
+String fmtMmSs(int segundos) {
+  final s = segundos.clamp(0, 359999);
+  final mm = (s ~/ 60).toString().padLeft(2, '0');
+  final ss = (s % 60).toString().padLeft(2, '0');
+  return '$mm:$ss';
+}
+
+/// Segundos de execução de um exercício de tempo, a partir de
+/// [Exercicio.repeticoes] ("30 s", "45s", "1 min", "1:30"). Null quando a
+/// repetição não é tempo (ex.: "8-12"). Distância ("5 km", "400 m") também
+/// não é tempo.
+int? segundosDeTempo(String repeticoes) {
+  final r = repeticoes.trim().toLowerCase();
+  final mmss = RegExp(r'^(\d{1,2}):(\d{2})$').firstMatch(r);
+  if (mmss != null) {
+    final s = int.parse(mmss.group(1)!) * 60 + int.parse(mmss.group(2)!);
+    return s > 0 ? s : null;
+  }
+  final seg =
+      RegExp(r'^(\d+(?:[.,]\d+)?)\s*(s|seg|segs|segundo|segundos)$')
+          .firstMatch(r);
+  if (seg != null) {
+    final s = double.parse(seg.group(1)!.replaceAll(',', '.')).round();
+    return s > 0 ? s : null;
+  }
+  final min =
+      RegExp(r'^(\d+(?:[.,]\d+)?)\s*(min|mins|minuto|minutos)$')
+          .firstMatch(r);
+  if (min != null) {
+    final s = (double.parse(min.group(1)!.replaceAll(',', '.')) * 60).round();
+    return s > 0 ? s : null;
+  }
+  return null;
+}
+
+/// Exercícios de tempo (isométricos) conhecidos pelo nome. Servem para o
+/// timer aparecer mesmo quando a duração não está gravada em
+/// [Exercicio.repeticoes] — aí vale o padrão de 60 s.
+const _exerciciosDeTempo = {'prancha', 'prancha lateral'};
+
+/// Verdadeiro quando o exercício é de tempo: duração gravada em
+/// [Exercicio.repeticoes] ou nome conhecido de isométrico.
+bool ehExercicioDeTempo(Exercicio ex) =>
+    segundosDeTempo(ex.repeticoes) != null ||
+    _exerciciosDeTempo.contains(ex.nome.trim().toLowerCase());
+
+/// Duração do timer de execução: a gravada no exercício, ou 60 s quando não
+/// há duração gravada.
+int duracaoTempo(Exercicio ex) => segundosDeTempo(ex.repeticoes) ?? 60;
 
 class Exercicio {
   String nome;
@@ -4793,10 +4844,21 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
   int _serieTotalDescanso = 0;
   String? _proximoDescanso;
 
+  // ---------- Timer de execução (exercícios de tempo, ex.: prancha) ----------
+  Timer? _timerTempo;
+  Exercicio? _tempoEx;
+  int _tempoTotal = 0;
+  int _tempoRestante = 0;
+  bool _tempoRodando = false;
+
   @override
   void initState() {
     super.initState();
     _restaurar();
+    final t = _treino;
+    if (t != null && t.exercicios.isNotEmpty) {
+      _armarTempo(t.exercicios[_i.clamp(0, t.exercicios.length - 1)]);
+    }
   }
 
   /// Retoma de onde parou se o app foi fechado no meio do treino.
@@ -4849,6 +4911,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
 
   @override
   void dispose() {
+    _timerTempo?.cancel();
     _timer?.cancel();
     Notificacoes.cancelarDescanso();
     super.dispose();
@@ -4928,6 +4991,10 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
   void _ir(int novo) {
     _fecharDescanso();
     setState(() => _i = novo);
+    final t = _treino;
+    if (t != null && novo >= 0 && novo < t.exercicios.length) {
+      _armarTempo(t.exercicios[novo]);
+    }
     _persistir();
   }
 
@@ -4945,6 +5012,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
               ? t.exercicios[_i + 1].nome
               : null);
     }
+    _armarTempo(ex);
     _persistir();
   }
 
@@ -4967,6 +5035,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
     });
     ExDb.instance.limparCache();
     await appState.salvar();
+    _armarTempo(ex);
     _persistir();
     if (mounted) aviso(context, 'Exercício trocado por "${novo.nome}".');
   }
@@ -4988,6 +5057,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
               ? t.exercicios[_i + 1].nome
               : null);
     }
+    _armarTempo(ex);
     _persistir();
   }
 
@@ -4999,6 +5069,10 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
       setState(() => _feitas[ex] = atual - 1);
     } else if (_i > 0) {
       _ir(_i - 1);
+    }
+    final t = _treino;
+    if (t != null && _i >= 0 && _i < t.exercicios.length) {
+      _armarTempo(t.exercicios[_i]);
     }
     _persistir();
   }
@@ -5015,6 +5089,170 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
     if (v == null) return;
     setState(() => ex.carga = v);
     await appState.salvar();
+  }
+
+  // ---------- Timer de execução (exercícios de tempo) ----------
+
+  /// Prepara o timer de execução para [ex] (duração gravada ou 60 s).
+  /// Não inicia a contagem — o aluno toca em "Iniciar".
+  void _armarTempo(Exercicio ex) {
+    _timerTempo?.cancel();
+    _tempoEx = ex;
+    _tempoTotal = duracaoTempo(ex);
+    _tempoRestante = _tempoTotal;
+    _tempoRodando = false;
+  }
+
+  /// Inicia/pausa a contagem da série atual. Ao zerar, vibra, marca a série
+  /// como feita e começa o descanso — o mesmo fluxo de tocar em
+  /// "Próxima série". Começar a série encerra o descanso, se estiver ativo.
+  void _alternarTempo() {
+    final ex = _tempoEx;
+    if (ex == null || _tempoTotal <= 0) return;
+    if (_tempoRodando) {
+      _timerTempo?.cancel();
+      setState(() => _tempoRodando = false);
+      return;
+    }
+    if (_total > 0) _fecharDescanso();
+    setState(() => _tempoRodando = true);
+    _timerTempo = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) {
+        t.cancel();
+        return;
+      }
+      if (_tempoRestante <= 1) {
+        t.cancel();
+        HapticFeedback.heavyImpact();
+        final atual = _tempoEx;
+        setState(() {
+          _tempoRestante = 0;
+          _tempoRodando = false;
+        });
+        if (atual != null) {
+          final tt = _treino;
+          if (tt != null &&
+              _i < tt.exercicios.length &&
+              tt.exercicios[_i] == atual) {
+            _proximaSerie(atual, _i >= tt.exercicios.length - 1);
+          }
+        }
+      } else {
+        setState(() => _tempoRestante--);
+      }
+    });
+  }
+
+  /// Volta a contagem para a duração cheia da série.
+  void _reiniciarTempo() {
+    _timerTempo?.cancel();
+    setState(() {
+      _tempoRestante = _tempoTotal;
+      _tempoRodando = false;
+    });
+  }
+
+  /// Ajusta a duração da série em [segundos] (passo de 5 s, entre 5 s e
+  /// 10 min). Só vale para a sessão — não muda o treino salvo.
+  void _ajustarTempo(int segundos) {
+    if (_tempoRodando || _tempoTotal <= 0) return;
+    final novoTotal = (_tempoTotal + segundos).clamp(5, 600);
+    setState(() {
+      _tempoTotal = novoTotal;
+      _tempoRestante = (_tempoRestante + segundos).clamp(5, novoTotal);
+    });
+  }
+
+  /// Cartão do timer de execução, mostrado só para exercícios de tempo.
+  Widget _cartaoTempoExecucao(Exercicio ex) {
+    final pronto = _tempoEx == ex;
+    final total = pronto ? _tempoTotal : duracaoTempo(ex);
+    final restante = pronto ? _tempoRestante : total;
+    final rodando = pronto && _tempoRodando;
+    final pausado = pronto && !rodando && restante < total;
+    return Card(
+      color: Theme.of(context).colorScheme.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      margin: const EdgeInsets.only(top: 16),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.timer_outlined, color: kVolt),
+                const SizedBox(width: 8),
+                const Text('Tempo da série',
+                    style:
+                        TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                const Spacer(),
+                Text('${fmtMmSs(total)} por série',
+                    style: const TextStyle(color: Colors.white54)),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Center(
+              child: Text(
+                fmtMmSs(restante),
+                style: const TextStyle(
+                    fontSize: 64,
+                    fontWeight: FontWeight.w900,
+                    color: kVolt,
+                    height: 1.1),
+              ),
+            ),
+            const SizedBox(height: 10),
+            LinearProgressIndicator(
+              value: total == 0 ? 0 : restante / total,
+              color: kVolt,
+              backgroundColor: kBordaSutil,
+              minHeight: 6,
+              borderRadius: BorderRadius.circular(3),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              rodando
+                  ? 'Segurando… ao zerar, a série é marcada e o descanso começa.'
+                  : (pausado
+                      ? 'Pausado — toque em Retomar para continuar de onde parou.'
+                      : 'Toque em Iniciar e segure até zerar.'),
+              style: const TextStyle(color: Colors.white54),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                IconButton(
+                  onPressed: rodando ? null : () => _ajustarTempo(-5),
+                  icon: const Icon(Icons.remove),
+                  tooltip: 'Diminuir 5 segundos',
+                ),
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: _alternarTempo,
+                    icon: Icon(rodando ? Icons.pause : Icons.play_arrow),
+                    label: Text(rodando
+                        ? 'Pausar'
+                        : (pausado ? 'Retomar' : 'Iniciar')),
+                  ),
+                ),
+                IconButton(
+                  onPressed: rodando ? null : () => _ajustarTempo(5),
+                  icon: const Icon(Icons.add),
+                  tooltip: 'Aumentar 5 segundos',
+                ),
+                const SizedBox(width: 4),
+                OutlinedButton(
+                  onPressed:
+                      (!rodando && restante < total) ? _reiniciarTempo : null,
+                  child: const Text('Reiniciar'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   // ---------- Registro ----------
@@ -5255,6 +5493,8 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
               style: TextStyle(
                   color: concluido ? kVolt : Colors.white38),
             ),
+            if (ehExercicioDeTempo(ex) && tipo != 'Corrida' && !concluido)
+              _cartaoTempoExecucao(ex),
           ],
         ),
       ),
