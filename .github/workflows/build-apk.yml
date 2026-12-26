@@ -27,6 +27,19 @@ jobs:
           cp -r scaffold/android ./android
           rm -rf scaffold
 
+      - name: Regras R8 para o ML Kit (OCR)
+        run: |
+          cat > android/app/proguard-rules.pro << 'EOF'
+          # google_mlkit_text_recognition referencia os reconhecedores de
+          # chines, devanagari, japones e coreano, mas essas bibliotecas sao
+          # compileOnly no plugin (nao entram no APK). O app so usa o modelo
+          # latino, entao o R8 pode ignorar essas classes ausentes.
+          -dontwarn com.google.mlkit.vision.text.chinese.**
+          -dontwarn com.google.mlkit.vision.text.devanagari.**
+          -dontwarn com.google.mlkit.vision.text.japanese.**
+          -dontwarn com.google.mlkit.vision.text.korean.**
+          EOF
+
       - name: Permissao de internet e nome do app
         run: |
           sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' android/app/src/main/AndroidManifest.xml
