@@ -12,13 +12,14 @@ import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:video_player/video_player.dart';
 
 import 'catalogo_treinos.dart';
 
 String novoId() => DateTime.now().microsecondsSinceEpoch.toString();
 
 /// Versão do app (manter igual à do pubspec.yaml). Vai no backup em arquivo.
-const String kVersaoApp = '2.5.6';
+const String kVersaoApp = '2.5.7';
 
 /// Identidade visual (redesign 2.5.5): fundo quase preto, cartões grafite e
 /// UM único acento verde-limão. Para ajustar o visual, mexa só aqui e no
@@ -448,6 +449,10 @@ const List<String> kEquipamentos = [
   'Kettlebell',
   'Elástico',
   'Esteira/Bicicleta',
+  'Bola',
+  'Rolo',
+  'Anilha',
+  'Bolinha',
   'Nenhum — só peso do corpo',
 ];
 
@@ -571,9 +576,15 @@ Set<String> equipamentosNecessarios(String nomePt, [String? nomeEn]) {
       t.contains('rowing')) {
     req.add('Esteira/Bicicleta');
   }
+  // Bola e bolinha de massagem: "bolinha" contém "bola", então testa antes.
+  if (t.contains('bolinha')) req.add('Bolinha');
+  if (t.contains('bola') && !t.contains('bolinha')) req.add('Bola');
+  if (t.contains('rolo')) req.add('Rolo');
+  if (t.contains('anilha')) req.add('Anilha');
   // Banco: só conta quando o nome fala de banco/supino sem ser barra/halter
   // (esses já foram capturados acima); "bench" sozinho é apoio.
-  if (t.contains('bench') && !t.contains('bench press')) req.add('Banco');
+  if ((t.contains('bench') || t.contains('banco')) &&
+      !t.contains('bench press')) req.add('Banco');
   return req;
 }
 
@@ -691,6 +702,7 @@ const Map<String, List<ExBib>> kBiblioteca = {
     ExBib('Peck Deck (Voador)', 'Butterfly'),
     ExBib('Flexão de Braço', 'Pushups'),
     ExBib('Pullover com Halter', 'Bent-Arm Dumbbell Pullover'),
+    ExBib('Supino com halteres na bola', 'Stability Ball Dumbbell Press'),
   ],
   'Costas': [
     ExBib('Puxada Frontal (Pulldown)', 'Wide-Grip Lat Pulldown'),
@@ -705,6 +717,15 @@ const Map<String, List<ExBib>> kBiblioteca = {
     ExBib('Levantamento Terra', 'Barbell Deadlift'),
     ExBib('Hiperextensão Lombar', 'Hyperextensions (Back Extensions)'),
     ExBib('Superman', 'Superman'),
+    ExBib('Remada com halteres com apoio no peito',
+        'Chest-Supported Dumbbell Row'),
+    ExBib('Remada sentada na máquina', 'Seated Machine Row'),
+    ExBib('Remada alta sentada na polia', 'Seated High Cable Row'),
+    ExBib('Remada Pendlay', 'Pendlay Row'),
+    ExBib('Remada curvada com halteres', 'Bent-Over Dumbbell Row'),
+    ExBib('Levantamento terra no Smith', 'Smith Machine Deadlift'),
+    ExBib('Rotação de quadril 90/90', '90/90 Hip Crossover'),
+    ExBib('Rolamento para V-sit', 'Rollover Into V-Sit'),
   ],
   'Ombros': [
     ExBib('Desenvolvimento com Barra', 'Barbell Shoulder Press'),
@@ -719,6 +740,16 @@ const Map<String, List<ExBib>> kBiblioteca = {
     ExBib('Encolhimento com Barra', 'Barbell Shrug'),
     ExBib('Encolhimento com Halteres', 'Dumbbell Shrug'),
     ExBib('Flexão Pike', 'Pike Push-Up'),
+    ExBib('Crucifixo inverso inclinado com halteres',
+        'Incline Dumbbell Reverse Fly'),
+    ExBib('Rotação externa na polia', 'Cable External Rotation'),
+    ExBib('Rotação interna na polia', 'Cable Internal Rotation'),
+    ExBib('Rotação externa com halter apoiado no banco',
+        'Bench-Supported Dumbbell External Rotation'),
+    ExBib('Encolhimento na polia', 'Cable Shrug'),
+    ExBib('Encolhimento na máquina', 'Machine Shrug'),
+    ExBib('Encolhimento com barra atrás do corpo',
+        'Behind-the-Back Barbell Shrug'),
   ],
   'Bíceps': [
     ExBib('Rosca Direta com Barra', 'Barbell Curl'),
@@ -729,6 +760,7 @@ const Map<String, List<ExBib>> kBiblioteca = {
     ExBib('Rosca Concentrada', 'Concentration Curls'),
     ExBib('Rosca na Polia', 'Standing Biceps Cable Curl'),
     ExBib('Rosca Inclinada com Halteres', 'Incline Dumbbell Curl'),
+    ExBib('Rosca martelo no banco Scott', 'Hammer Preacher Curl'),
   ],
   'Tríceps': [
     ExBib('Tríceps Pulley com Barra', 'Triceps Pushdown'),
@@ -740,6 +772,7 @@ const Map<String, List<ExBib>> kBiblioteca = {
     ExBib('Paralelas (Mergulho)', 'Dips - Triceps Version'),
     ExBib('Supino Fechado', 'Close-Grip Barbell Bench Press'),
     ExBib('Flexão Fechada', 'Push-Ups - Close Triceps Position'),
+    ExBib('Tríceps na polia unilateral', 'Single-Arm Cable Tricep Extension'),
   ],
   'Quadríceps': [
     ExBib('Agachamento Livre', 'Barbell Full Squat'),
@@ -752,6 +785,7 @@ const Map<String, List<ExBib>> kBiblioteca = {
     ExBib('Afundo com Halteres', 'Dumbbell Lunges'),
     ExBib('Passada (Avanço) com Barra', 'Barbell Walking Lunge'),
     ExBib('Agachamento Búlgaro', 'Split Squat with Dumbbells'),
+    ExBib('Agachamento na parede com bola', 'Stability Ball Wall Squat'),
   ],
   'Posterior de Coxa': [
     ExBib('Mesa Flexora', 'Lying Leg Curls'),
@@ -761,6 +795,9 @@ const Map<String, List<ExBib>> kBiblioteca = {
     ExBib('Bom Dia', 'Good Morning'),
     ExBib('Flexora em Pé', 'Standing Leg Curl'),
     ExBib('Ponte Unilateral', 'Single Leg Glute Bridge'),
+    ExBib('Flexão de pernas na bola', 'Stability Ball Leg Curl'),
+    ExBib('Flexão nórdica', 'Nordic Hamstring Curl'),
+    ExBib('Elevação glúteo-isquiotibial (GHR)', 'Glute-Ham Raise'),
   ],
   'Glúteos': [
     ExBib('Elevação Pélvica com Barra', 'Barbell Hip Thrust'),
@@ -769,12 +806,26 @@ const Map<String, List<ExBib>> kBiblioteca = {
     ExBib('Cadeira Abdutora', 'Thigh Abductor'),
     ExBib('Cadeira Adutora', 'Thigh Adductor'),
     ExBib('Agachamento Sumô', 'Plie Dumbbell Squat'),
+    ExBib('Afundo curtsey (reverência)', 'Curtsy Lunge'),
+    ExBib('Coice de glúteo em quatro apoios', 'Quadruped Glute Kickback'),
+    ExBib('Afundo lateral com alcance', 'Lateral Lunge with Reach'),
+    ExBib('Agachamento profundo com abertura (pry)', 'Deep Squat Pry'),
+    ExBib('Adução de quadril na polia', 'Cable Hip Adduction'),
+    ExBib('Alongamento do sapo (rocking frog)', 'Rocking Frog Stretch'),
+    ExBib('Liberação de adutores com rolo', 'Adductor Foam Rolling'),
+    ExBib('Abdução de quadril na polia', 'Cable Hip Abduction'),
   ],
   'Panturrilha': [
     ExBib('Panturrilha em Pé', 'Standing Calf Raises'),
     ExBib('Panturrilha Sentado', 'Seated Calf Raise'),
     ExBib('Panturrilha no Leg Press', 'Calf Press On The Leg Press Machine'),
     ExBib('Panturrilha em Pé (Peso do Corpo)', 'Standing Calf Raises'),
+    ExBib('Panturrilha sentado com halteres', 'Seated Dumbbell Calf Raise'),
+    ExBib('Panturrilha no burro (donkey)', 'Donkey Calf Raise'),
+    ExBib('Elevação de ponta de pé no leg 45°', '45-Degree Toe Raise'),
+    ExBib('Mobilização de tornozelo (joelho à frente)',
+        'Knee-Break Ankle Mobilization'),
+    ExBib('Liberação de tibial com rolo', 'Anterior Calf Foam Rolling'),
   ],
   'Abdômen': [
     ExBib('Abdominal Crunch', 'Crunches'),
@@ -785,10 +836,21 @@ const Map<String, List<ExBib>> kBiblioteca = {
     ExBib('Prancha', 'Plank'),
     ExBib('Prancha Lateral', 'Side Bridge'),
     ExBib('Roda Abdominal', 'Ab Roller'),
+    ExBib('Abdominal completo (sit-up)', 'Sit-Up'),
+    ExBib('Dead bug (inseto morto)', 'Dead Bug'),
+    ExBib('Elevação na polia ajoelhado', 'Kneeling Cable Lift'),
+    ExBib('Corte na polia ajoelhado (wood chop)', 'Kneeling Cable Chop'),
+    ExBib('Elevação na polia com base dividida', 'Split-Stance Cable Lift'),
+    ExBib('Prancha lateral com queda de quadril', 'Side Plank with Hip Dip'),
+    ExBib('Flexão lateral com halter', 'Dumbbell Side Bend'),
+    ExBib('Wood chop baixo na polia', 'Low Cable Wood Chop'),
   ],
   'Antebraço': [
     ExBib('Rosca de Punho', 'Palms-Up Barbell Wrist Curl Over A Bench'),
     ExBib('Rosca Inversa', 'Reverse Barbell Curl'),
+    ExBib('Caminhada segurando anilha (pinça)', 'Plate Pinch Carry'),
+    ExBib('Caminhada do fazendeiro com halteres', 'Dumbbell Farmer\'s Carry'),
+    ExBib('Rosca de punho inversa com barra', 'Reverse Barbell Wrist Curl'),
   ],
   'Calistenia': [
     ExBib('Flexão de Braço', 'Pushups'),
@@ -820,6 +882,31 @@ const Map<String, List<ExBib>> kBiblioteca = {
     ExBib('Corrida Leve', 'Jogging, Treadmill'),
     ExBib('Tiros (Corrida Intervalada)', 'Running, Treadmill'),
     ExBib('Caminhada na Esteira', 'Walking, Treadmill'),
+    ExBib('Thruster com barra', 'Barbell Thruster'),
+  ],
+  // Mobilidade e recuperação (vídeos CC0): alongamentos, mobilizações e
+  // liberações com rolo/bolinha. Não mapeiam para uma parte do corpo na
+  // figura interativa — aparecem nos chips de grupo e na busca.
+  'Mobilidade': [
+    ExBib('Caminhada do berço (cradle walk)', 'Cradle Walk'),
+    ExBib('Círculos de hidrante (fire hydrant)', 'Fire Hydrant Circles'),
+    ExBib('Mobilização de cápsula do quadril ajoelhado',
+        'Kneeling Hip Capsule Mobilization'),
+    ExBib('Cradle walk para afundo', 'Cradle Walk to Forward Lunge'),
+    ExBib('Liberação de flexores do quadril com rolo',
+        'Hip Flexor Foam Rolling'),
+    ExBib('Liberação de flexores do quadril com bolinha',
+        'Hip Flexor Lacrosse Ball Release'),
+    ExBib('Liberação de banda iliotibial com rolo', 'IT Band Foam Rolling'),
+    ExBib('Liberação do pescoço com rolo', 'Neck Release'),
+    ExBib('Liberação da palma com bolinha', 'Palm Release'),
+    ExBib('Liberação da fáscia plantar com bolinha',
+        'Plantar Fascia Release'),
+    ExBib('Mobilização torácica no banco', 'Bench T-Spine Mobilization'),
+    ExBib('Rotação torácica em quatro apoios',
+        'Quadruped Thoracic Rotation'),
+    ExBib('Liberação da coluna torácica com rolo',
+        'Thoracic Spine Foam Rolling'),
   ],
 };
 
@@ -833,6 +920,166 @@ String? enPorNomePt(String nomePt) {
   }
   return null;
 }
+
+/// Vídeos de demonstração dos exercícios (namnq/workout-free-videos, CC0).
+/// Clipes curtos em loop, sem áudio, servidos pelo jsDelivr com a tag pinada
+/// (v2.2.0) para os arquivos nunca mudarem. Chave = nome em português
+/// normalizado (sem acento, minúsculas); valor = slug do vídeo.
+/// Fonte dos nomes PT: videos-exercicios-mapeamento.md (tradução manual).
+const String _kBaseVideo =
+    'https://cdn.jsdelivr.net/gh/namnq/workout-free-videos@v2.2.0/media/video/';
+
+const Map<String, String> kVideoSlug = {
+  // Exercícios que já existiam no app (72) + fundidos (6):
+  'supino reto com barra': 'barbell-bench-press',
+  'supino reto com halteres': 'dumbbell-bench-press',
+  'supino inclinado com barra': 'incline-bench-press',
+  'supino inclinado com halteres': 'incline-dumbbell-bench-press',
+  'crucifixo reto com halteres': 'dumbbell-flys',
+  'crossover na polia': 'cable-crossovers-bent-over',
+  'peck deck voador': 'pec-dec',
+  'flexao de braco': 'push-up',
+  'pullover com halter': 'lying-cable-pullover',
+  'puxada frontal pulldown': 'lat-pull-down',
+  'puxada fechada': 'reverse-grip-lat-pull-down',
+  'barra fixa': 'wide-grip-pull-up',
+  'barra fixa supinada': 'chin-up',
+  'remada curvada com barra': 'bent-over-row',
+  'remada unilateral com halter': 'tripod-dumbbell-row',
+  'remada sentada na polia': 'seated-cable-row',
+  'remada cavalinho': 'machine-t-bar-row',
+  'pulldown com bracos estendidos': 'straight-arm-lat-pull-down',
+  'levantamento terra': 'deadlifts',
+  'hiperextensao lombar': 'hyperextension',
+  'superman': 'superman',
+  'desenvolvimento com barra': 'military-press',
+  'desenvolvimento com halteres': 'seated-dumbbell-press',
+  'desenvolvimento arnold': 'seated-arnold-press',
+  'elevacao lateral': 'dumbbell-lateral-raise',
+  'elevacao frontal': 'dumbbell-front-raise',
+  'crucifixo inverso com halteres': 'bent-over-dumbbell-reverse-fly',
+  'crucifixo inverso na maquina': 'machine-reverse-fly',
+  'remada alta': 'barbell-upright-row',
+  'face pull': 'cable-face-pull',
+  'encolhimento com barra': 'barbell-shrug',
+  'encolhimento com halteres': 'dumbbell-shrug',
+  'rosca direta com barra': 'standing-barbell-curl',
+  'rosca alternada com halteres': 'alternating-standing-dumbbell-curl',
+  'rosca martelo': 'standing-hammer-curl',
+  'rosca scott': 'ez-bar-preacher-curl',
+  'rosca concentrada': 'concentration-curl',
+  'rosca na polia': 'cable-curl',
+  'rosca inclinada com halteres': 'incline-dumbbell-curl',
+  'triceps pulley com barra': 'cable-tricep-extension-with-v-bar',
+  'triceps testa': 'ez-bar-skullcrusher',
+  'triceps frances com halter': 'two-arm-dumbbell-extension',
+  'triceps coice': 'tricep-kickback',
+  'mergulho no banco': 'tricep-bench-dip',
+  'paralelas mergulho': 'weighted-tricep-dips',
+  'supino fechado': 'close-grip-bench-press',
+  'agachamento livre': 'barbell-back-squat',
+  'agachamento frontal': 'front-squat',
+  'agachamento goblet': 'dumbbell-goblet-squat',
+  'hack squat': 'machine-hack-squat',
+  'leg press 45': 'leg-press',
+  'cadeira extensora': 'leg-extension',
+  'afundo com halteres': 'dumbbell-walking-lunge',
+  'agachamento bulgaro': 'bulgarian-split-squat',
+  'mesa flexora': 'leg-curl',
+  'cadeira flexora': 'seated-leg-curl',
+  'stiff com barra': 'stiff-leg-deadlift',
+  'levantamento terra romeno': 'dumbbell-romanian-deadlift',
+  'bom dia': 'good-mornings',
+  'elevacao pelvica com barra': 'barbell-hip-thrust',
+  'ponte de gluteos': 'bodyweight-glute-bridge',
+  'gluteo na polia coice': 'cable-glute-kickback',
+  'cadeira abdutora': 'hip-abduction-machine',
+  'cadeira adutora': 'hip-adduction-machine',
+  'panturrilha em pe': 'standing-machine-calf-raise',
+  'panturrilha sentado': 'seated-calf-raise',
+  'panturrilha no leg press': '45-degree-leg-press-calf-raise',
+  'panturrilha em pe peso do corpo': 'bodyweight-standing-calf-raise',
+  'abdominal crunch': 'weighted-crunch',
+  'abdominal na polia': 'cable-crunch',
+  'elevacao de pernas deitado': 'lying-floor-leg-raise',
+  'roda abdominal': 'abdominal-barbell-rollouts',
+  'rosca de punho': 'seated-barbell-wrist-curl',
+  'rosca inversa': 'reverse-grip-barbell-curl',
+  'paralelas dips': 'chest-dip',
+  'agachamento com salto': 'bodyweight-jump-squat',
+  'remo ergometro': 'concept-2-rowing-machine',
+  'remada invertida': 'high-inverted-row',
+  // Exercícios novos da biblioteca (56) + variantes adicionadas (4):
+  'supino com halteres na bola': 'exercise-ball-dumbbell-bench-press',
+  'crucifixo inverso inclinado com halteres':
+      'dumbbell-reverse-fly-on-incline-bench',
+  'rotacao externa na polia': 'cable-external-rotation',
+  'rotacao interna na polia': 'cable-internal-rotation',
+  'rotacao externa com halter apoiado no banco':
+      'bench-supported-dumbbell-external-rotation',
+  'encolhimento na polia': 'cable-shrug',
+  'encolhimento na maquina': 'machine-shrug',
+  'encolhimento com barra atras do corpo': 'behind-the-back-barbell-shrug',
+  'triceps na polia unilateral': 'one-arm-cable-extension',
+  'rosca martelo no banco scott': 'dumbbell-hammer-preacher-curl',
+  'caminhada segurando anilha pinca': 'plate-pinch-carry',
+  'caminhada do fazendeiro com halteres': 'farmers-walk',
+  'rosca de punho inversa com barra': 'reverse-barbell-wrist-curl',
+  'remada com halteres com apoio no peito': 'chest-supported-dumbbell-row',
+  'remada sentada na maquina': 'machine-row',
+  'remada alta sentada na polia': 'seated-high-cable-row',
+  'remada pendlay': 'pendlay-row',
+  'remada curvada com halteres': 'bent-over-dumbbell-row',
+  'levantamento terra no smith': 'smith-machine-deadlift',
+  'rotacao de quadril 90 90': '90-90-hip-crossover',
+  'rolamento para v sit': 'rollover-into-v-sits',
+  'abdominal completo sit up': 'sit-up',
+  'dead bug inseto morto': 'dead-bug',
+  'elevacao na polia ajoelhado': 'tall-kneeling-cable-lift',
+  'corte na polia ajoelhado wood chop': 'tall-kneeling-cable-chop',
+  'elevacao na polia com base dividida': 'split-stance-cable-lift',
+  'prancha lateral com queda de quadril': 'side-plank-with-hip-dip',
+  'flexao lateral com halter': 'dumbbell-side-bends',
+  'wood chop baixo na polia': 'low-wood-chop',
+  'afundo curtsey reverencia': 'curtsy-lunge',
+  'coice de gluteo em quatro apoios': 'glute-kick-back',
+  'afundo lateral com alcance': 'alternating-lateral-lunge-with-overhead-reach',
+  'agachamento profundo com abertura pry': 'deep-squat-prying',
+  'aducao de quadril na polia': 'cable-hip-adduction',
+  'alongamento do sapo rocking frog': 'rocking-frog-stretch',
+  'liberacao de adutores com rolo': 'adductor-foam-rolling',
+  'abducao de quadril na polia': 'cable-hip-abduction',
+  'agachamento na parede com bola': 'exercise-ball-wall-squat',
+  'flexao de pernas na bola': 'exercise-ball-leg-curl',
+  'flexao nordica': 'nordic-hamstring-curl',
+  'elevacao gluteo isquiotibial ghr': 'glute-ham-raise',
+  'panturrilha sentado com halteres': 'seated-dumbbell-calf-raise',
+  'panturrilha no burro donkey': 'donkey-calf-raise',
+  'elevacao de ponta de pe no leg 45': '45-degree-toe-raise',
+  'mobilizacao de tornozelo joelho a frente':
+      'knee-break-ankle-mobilization',
+  'liberacao de tibial com rolo': 'foam-rolling-anterior-calf',
+  'caminhada do berco cradle walk': 'cradle-walk',
+  'circulos de hidrante fire hydrant': 'fire-hydrant-circles',
+  'mobilizacao de capsula do quadril ajoelhado':
+      'kneeling-posterior-hip-capsule-mobilization',
+  'cradle walk para afundo': 'cradle-walk-to-forward-lunge',
+  'liberacao de flexores do quadril com rolo': 'foam-rolling-hip-flexor',
+  'liberacao de flexores do quadril com bolinha':
+      'hip-flexor-lacrosse-ball',
+  'liberacao de banda iliotibial com rolo': 'it-band-foam-rolling',
+  'liberacao do pescoco com rolo': 'neck-tiger-tail',
+  'liberacao da palma com bolinha': 'palmar-fascia-lacrosse-ball',
+  'liberacao da fascia plantar com bolinha': 'plantar-fascia-lacrosse-ball',
+  'mobilizacao toracica no banco': 'bench-t-spine-mobilization',
+  'rotacao toracica em quatro apoios': 'quadruped-extension-rotation',
+  'liberacao da coluna toracica com rolo': 'foam-rolling-thoracic-spine',
+  'thruster com barra': 'barbell-thruster',
+};
+
+/// Slug do vídeo de demonstração de um exercício, ou null quando não há
+/// vídeo para ele (neste caso a tela mostra a imagem animada de sempre).
+String? videoSlugPara(Exercicio ex) => kVideoSlug[normalizar(ex.nome)];
 
 /// Exercícios da biblioteca que não precisam de equipamento (peso do corpo).
 const Set<String> kSemEquipamento = {
@@ -860,6 +1107,23 @@ const Set<String> kSemEquipamento = {
   'Caminhada',
   'Corrida Leve',
   'Tiros (Corrida Intervalada)',
+  // Novos (peso do corpo, sem equipamento):
+  'Rotação de quadril 90/90',
+  'Rolamento para V-sit',
+  'Abdominal completo (sit-up)',
+  'Dead bug (inseto morto)',
+  'Afundo curtsey (reverência)',
+  'Flexão nórdica',
+  'Afundo lateral com alcance',
+  'Agachamento profundo com abertura (pry)',
+  'Alongamento do sapo (rocking frog)',
+  'Caminhada do berço (cradle walk)',
+  'Círculos de hidrante (fire hydrant)',
+  'Mobilização de cápsula do quadril ajoelhado',
+  'Cradle walk para afundo',
+  'Rotação torácica em quatro apoios',
+  'Coice de glúteo em quatro apoios',
+  'Prancha lateral com queda de quadril',
 };
 
 final Set<String> _semEquipamentoNorm = kSemEquipamento.map(normalizar).toSet();
@@ -2015,6 +2279,114 @@ class _ExercicioImagemState extends State<ExercicioImagem> {
   }
 }
 
+/// Vídeo de demonstração do exercício em loop (sem áudio). Enquanto o vídeo
+/// carrega, ou quando não há vídeo para o exercício / sem internet, mostra
+/// a imagem animada de sempre (ExercicioImagem) como capa.
+class ExercicioVideo extends StatefulWidget {
+  final Exercicio exercicio;
+  final double altura;
+  final double? largura;
+  final BoxFit ajuste;
+
+  const ExercicioVideo({
+    super.key,
+    required this.exercicio,
+    this.altura = 240,
+    this.largura,
+    this.ajuste = BoxFit.contain,
+  });
+
+  @override
+  State<ExercicioVideo> createState() => _ExercicioVideoState();
+}
+
+class _ExercicioVideoState extends State<ExercicioVideo> {
+  VideoPlayerController? _ctrl;
+  bool _erro = false;
+  int _geracao = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _iniciar();
+  }
+
+  @override
+  void didUpdateWidget(ExercicioVideo oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (videoSlugPara(widget.exercicio) !=
+        videoSlugPara(oldWidget.exercicio)) {
+      _iniciar();
+    }
+  }
+
+  void _iniciar() {
+    _geracao++;
+    final geracao = _geracao;
+    _ctrl?.dispose();
+    _ctrl = null;
+    _erro = false;
+    final slug = videoSlugPara(widget.exercicio);
+    if (slug == null) return;
+    final ctrl = VideoPlayerController.networkUrl(
+      Uri.parse('$_kBaseVideo$slug.mp4'),
+      videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
+    );
+    _ctrl = ctrl;
+    ctrl.initialize().then((_) {
+      if (!mounted || geracao != _geracao) return;
+      ctrl.setLooping(true);
+      ctrl.setVolume(0);
+      ctrl.play();
+      setState(() {});
+    }).catchError((_) {
+      if (!mounted || geracao != _geracao) return;
+      setState(() => _erro = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _geracao++;
+    _ctrl?.dispose();
+    _ctrl = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = _ctrl;
+    if (videoSlugPara(widget.exercicio) == null ||
+        _erro ||
+        ctrl == null ||
+        !ctrl.value.isInitialized) {
+      return ExercicioImagem(
+        exercicio: widget.exercicio,
+        altura: widget.altura,
+        largura: widget.largura,
+        ajuste: widget.ajuste,
+      );
+    }
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        color: kFundoCard,
+        height: widget.altura,
+        width: widget.largura,
+        child: FittedBox(
+          fit: widget.ajuste,
+          clipBehavior: Clip.hardEdge,
+          child: SizedBox(
+            width: ctrl.value.size.width,
+            height: ctrl.value.size.height,
+            child: VideoPlayer(ctrl),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 Future<void> trocarImagem(BuildContext context, Exercicio ex) async {
   await ExDb.instance.garantir();
   if (!context.mounted) return;
@@ -2088,7 +2460,7 @@ Future<void> mostrarImagemGrande(BuildContext context, Exercicio ex) {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            ExercicioImagem(
+            ExercicioVideo(
               exercicio: ex,
               altura: 280,
               largura: double.infinity,
@@ -5422,7 +5794,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
             const SizedBox(height: 16),
             GestureDetector(
               onTap: () => mostrarImagemGrande(context, ex),
-              child: ExercicioImagem(
+              child: ExercicioVideo(
                 exercicio: ex,
                 altura: 240,
                 largura: double.infinity,
