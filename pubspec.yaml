@@ -1,7 +1,7 @@
 name: treino_ai
 description: Treino AI - treinos de academia com IA
 publish_to: 'none'
-version: 2.5.7+14
+version: 2.5.8+15
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
@@ -10,6 +10,7 @@ dependencies:
   flutter:
     sdk: flutter
   google_generative_ai: ^0.4.3
+  google_mlkit_text_recognition: ^1.0.3
   image_picker: ^1.0.7
   file_picker: ^8.0.0+1
   path_provider: ^2.1.2

@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_generative_ai/google_generative_ai.dart';
+import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
@@ -19,7 +20,7 @@ import 'catalogo_treinos.dart';
 String novoId() => DateTime.now().microsecondsSinceEpoch.toString();
 
 /// Versão do app (manter igual à do pubspec.yaml). Vai no backup em arquivo.
-const String kVersaoApp = '2.5.7';
+const String kVersaoApp = '2.5.8';
 
 /// Identidade visual (redesign 2.5.5): fundo quase preto, cartões grafite e
 /// UM único acento verde-limão. Para ajustar o visual, mexa só aqui e no
@@ -3001,6 +3002,559 @@ String mensagemErro(Object e) {
     return 'Modelo indisponível. Troque o nome do modelo em Configurações.';
   }
   return 'Erro: $t';
+}
+
+/// Resultado da leitura de uma planilha por OCR: os dias reconhecidos e as
+/// linhas que não deram para entender (mostradas na prévia para o aluno
+/// incluir à mão).
+class ResultadoOcr {
+  final List<Treino> dias;
+  final List<String> naoReconhecidas;
+  const ResultadoOcr(this.dias, this.naoReconhecidas);
+}
+
+/// Importação de planilha por OCR no aparelho (ML Kit, sem nuvem, sem
+/// tokens, sem chave de API). O modelo de texto em latim vem embutido no
+/// app (google_mlkit_text_recognition), então a leitura funciona sem
+/// internet depois de instalado. O que ele faz é ler caracteres — não
+/// entende layout como a IA — por isso o resultado sempre passa por uma
+/// prévia editável antes de salvar. O descanso padrão é 60 s, a mesma
+/// convenção do app (padrão de [Exercicio] e do prompt da planilha para a
+/// IA); só muda quando a planilha escreve o descanso.
+class OcrPlanilha {
+  static final _reDiaLetra =
+      RegExp(r'^(treino|dia)\s*([a-f])\b', caseSensitive: false);
+  static final _reDiaNumero =
+      RegExp(r'^(treino|dia)\s*([1-6])\b', caseSensitive: false);
+  static final _reDiaSemana = RegExp(
+      r'^(segunda|terca|quarta|quinta|sexta|sabado|domingo)(?:-feira)?\b',
+      caseSensitive: false);
+  // "4x12", "4 x 10-12", "3x30s", "3 x 45 seg", "4x8–12".
+  static final _reSeries = RegExp(
+      r'(\d{1,2})\s*[x×]\s*(\d+(?:[.,]\d+)?(?:\s*[-–]\s*\d+(?:[.,]\d+)?)?)\s*(s|seg|segs|segundo|segundos|min|mins|minuto|minutos)?',
+      caseSensitive: false);
+  static final _reDescanso = RegExp(
+      r'descanso\D{0,4}(\d{1,3})\s*(?:s|seg|segs|segundo|segundos)?',
+      caseSensitive: false);
+  static final _reDescansoSolto =
+      RegExp(r'(\d{1,3})\s*(?:s|seg|segs)\b', caseSensitive: false);
+
+  /// Lê o texto de uma foto com o ML Kit, no aparelho. Devolve as linhas
+  /// na ordem de leitura (de cima para baixo).
+  static Future<List<String>> reconhecerLinhas(String caminhoFoto) async {
+    final reconhecedor =
+        TextRecognizer(script: TextRecognitionScript.latin);
+    try {
+      final resultado =
+          await reconhecedor.processImage(InputImage.fromFilePath(caminhoFoto));
+      final linhas = <String>[];
+      for (final bloco in resultado.blocks) {
+        for (final linha in bloco.lines) {
+          linhas.add(linha.text);
+        }
+      }
+      return linhas;
+    } finally {
+      await reconhecedor.close();
+    }
+  }
+
+  static bool _ehCabecalhoTabela(String norm) {
+    const palavras = {
+      'series',
+      'serie',
+      'repeticoes',
+      'repeticao',
+      'reps',
+      'descanso',
+      'exercicio',
+      'exercicios',
+      'carga',
+      'kg',
+      'dia',
+      'treino',
+      'observacao',
+      'obs',
+    };
+    if (palavras.contains(norm)) return true;
+    // Linha só com números/símbolos (ex.: "1 2 3" ou "---").
+    if (RegExp(r'^[\d\s\|\-\–\/x×\.]+$').hasMatch(norm)) return true;
+    return false;
+  }
+
+  static String? _diaDoCabecalho(String linha) {
+    final t = linha.trim();
+    final letra = _reDiaLetra.firstMatch(t);
+    if (letra != null) return 'Treino ${letra.group(2)!.toUpperCase()}';
+    final numero = _reDiaNumero.firstMatch(t);
+    if (numero != null) return 'Treino ${numero.group(2)!}';
+    final semana = _reDiaSemana.firstMatch(t);
+    if (semana != null) {
+      const nomes = {
+        'segunda': 'Segunda',
+        'terca': 'Terça',
+        'quarta': 'Quarta',
+        'quinta': 'Quinta',
+        'sexta': 'Sexta',
+        'sabado': 'Sábado',
+        'domingo': 'Domingo',
+      };
+      return nomes[normalizar(semana.group(1)!)] ?? 'Treino';
+    }
+    return null;
+  }
+
+  static String _limparNome(String s) {
+    var t = s.trim();
+    // "1. Supino reto" / "1 - Supino reto" / "A) Supino reto".
+    t = t.replaceFirst(RegExp(r'^\d{1,2}[.)\-–]\s*'), '');
+    t = t.replaceFirst(RegExp(r'^[a-fA-F][.)]\s*'), '');
+    t = t.replaceAll(RegExp(r'\([^)]*\)'), ' ');
+    t = t.replaceAll(RegExp(r'[•·\-–—:]+$'), '').trim();
+    return t;
+  }
+
+  /// Acha um exercício da biblioteca pelo nome lido: exato, depois o
+  /// candidato contendo o nome da biblioteca (o mais longo ganha), depois
+  /// o nome da biblioteca contendo o candidato (o mais curto ganha;
+  /// empate = ambíguo, não arrisca).
+  static ExBib? _acharNaBiblioteca(String candidato) {
+    final alvo = normalizar(candidato.replaceAll(RegExp(r'\([^)]*\)'), ' '));
+    if (alvo.length < 3) return null;
+    for (final itens in kBiblioteca.values) {
+      for (final e in itens) {
+        if (normalizar(e.nome) == alvo) return e;
+      }
+    }
+    ExBib? melhor;
+    var melhorTam = 0;
+    for (final itens in kBiblioteca.values) {
+      for (final e in itens) {
+        final n = normalizar(e.nome);
+        if (n.length > 3 && alvo.contains(n) && n.length > melhorTam) {
+          melhor = e;
+          melhorTam = n.length;
+        }
+      }
+    }
+    if (melhor != null) return melhor;
+    melhor = null;
+    melhorTam = 1 << 30;
+    var empate = false;
+    for (final itens in kBiblioteca.values) {
+      for (final e in itens) {
+        final n = normalizar(e.nome);
+        if (alvo.length >= 5 && n.contains(alvo)) {
+          if (n.length < melhorTam) {
+            melhor = e;
+            melhorTam = n.length;
+            empate = false;
+          } else if (n.length == melhorTam) {
+            empate = true;
+          }
+        }
+      }
+    }
+    if (melhor != null && !empate) return melhor;
+    return null;
+  }
+
+  /// Transforma as linhas lidas em dias de treino. Regras determinísticas,
+  /// sem IA: cabeçalho de dia ("Treino A", "Dia 2", "Segunda") abre um
+  /// novo dia; cabeçalho de grupo ("Peito") vale de fallback para os
+  /// grupos do dia; linha com "4x12" vira exercício (nome antes, descanso
+  /// depois); nome sozinho numa linha vale para a linha seguinte que só
+  /// tem as séries; o resto vai para [ResultadoOcr.naoReconhecidas].
+  static ResultadoOcr parseTexto(List<String> linhasBrutas) {
+    final dias = <Treino>[];
+    final naoReconhecidas = <String>[];
+    var diaAtual =
+        Treino(id: novoId(), dia: 'Treino A', grupos: [], exercicios: []);
+    String? grupoCabecalhoDia;
+    ExBib? pendente;
+    Exercicio? ultimo;
+    var ultimoSemDescanso = false;
+
+    void fecharDia() {
+      if (diaAtual.exercicios.isEmpty) return;
+      final grupos = <String>[];
+      for (final ex in diaAtual.exercicios) {
+        final g = grupoDe(ex.nome);
+        if (g != null && !grupos.contains(g)) grupos.add(g);
+      }
+      if (grupos.isEmpty && grupoCabecalhoDia != null) {
+        grupos.add(grupoCabecalhoDia!);
+      }
+      diaAtual.grupos = grupos;
+      dias.add(diaAtual);
+    }
+
+    for (final linhaBruta in linhasBrutas) {
+      final linha = linhaBruta.trim();
+      if (linha.isEmpty) continue;
+      final norm = normalizar(linha);
+      if (norm.isEmpty) continue;
+      if (_ehCabecalhoTabela(norm)) continue;
+
+      // Linha só de descanso: vale para o último exercício, se ele não
+      // tinha descanso escrito.
+      if (RegExp(r'^descanso\b', caseSensitive: false).hasMatch(linha)) {
+        final m = _reDescanso.firstMatch(linha);
+        if (m != null && ultimo != null && ultimoSemDescanso) {
+          ultimo.descanso = int.parse(m.group(1)!).clamp(0, 600);
+          ultimoSemDescanso = false;
+        }
+        continue;
+      }
+
+      final dia = _diaDoCabecalho(linha);
+      if (dia != null) {
+        fecharDia();
+        diaAtual =
+            Treino(id: novoId(), dia: dia, grupos: [], exercicios: []);
+        grupoCabecalhoDia = null;
+        pendente = null;
+        ultimo = null;
+        continue;
+      }
+
+      String? grupo;
+      for (final g in kBiblioteca.keys) {
+        if (normalizar(g) == norm) grupo = g;
+      }
+      if (grupo != null) {
+        grupoCabecalhoDia = grupo;
+        continue;
+      }
+
+      final mSeries = _reSeries.firstMatch(linha);
+      if (mSeries != null) {
+        final antes = linha.substring(0, mSeries.start).trim();
+        ExBib? bib;
+        if (antes.isNotEmpty) {
+          bib = _acharNaBiblioteca(_limparNome(antes));
+        } else if (pendente != null) {
+          bib = pendente;
+        }
+        if (bib == null) {
+          naoReconhecidas.add(linha);
+          pendente = null;
+          continue;
+        }
+        final depois = linha.substring(mSeries.end).trim();
+        final series = int.parse(mSeries.group(1)!).clamp(1, 20);
+        final repsNum = mSeries.group(2)!.replaceAll(',', '.');
+        final unidade = (mSeries.group(3) ?? '').toLowerCase();
+        final String repeticoes;
+        if (unidade.startsWith('s')) {
+          repeticoes = '$repsNum s';
+        } else if (unidade.startsWith('m')) {
+          repeticoes = '$repsNum min';
+        } else {
+          repeticoes = repsNum;
+        }
+        var descanso = 60;
+        var comDescanso = false;
+        final mDesc = _reDescanso.firstMatch(depois);
+        if (mDesc != null) {
+          descanso = int.parse(mDesc.group(1)!).clamp(0, 600);
+          comDescanso = true;
+        } else {
+          final mSolto = _reDescansoSolto.firstMatch(depois);
+          if (mSolto != null) {
+            descanso = int.parse(mSolto.group(1)!).clamp(0, 600);
+            comDescanso = true;
+          }
+        }
+        final ex = Exercicio(
+          nome: bib.nome,
+          nomeEn: bib.en.isEmpty ? null : bib.en,
+          series: series,
+          repeticoes: repeticoes,
+          descanso: descanso,
+          carga: 0,
+        );
+        diaAtual.exercicios.add(ex);
+        ultimo = ex;
+        ultimoSemDescanso = !comDescanso;
+        pendente = null;
+        continue;
+      }
+
+      final bib = _acharNaBiblioteca(_limparNome(linha));
+      if (bib != null) {
+        pendente = bib;
+        continue;
+      }
+      naoReconhecidas.add(linha);
+      pendente = null;
+    }
+    fecharDia();
+    return ResultadoOcr(dias, naoReconhecidas);
+  }
+}
+
+/// Prévia da planilha lida pelo OCR no celular: o aluno revisa, troca,
+/// edita ou remove exercícios antes de salvar. Nada é salvo sem ele tocar
+/// em "Salvar nos meus treinos". Reaproveita o padrão da prévia do Gerar
+/// ([TrocarExercicioScreen] e o diálogo de edição).
+class PreviaOcrScreen extends StatefulWidget {
+  final ResultadoOcr resultado;
+  const PreviaOcrScreen({super.key, required this.resultado});
+
+  @override
+  State<PreviaOcrScreen> createState() => _PreviaOcrScreenState();
+}
+
+class _PreviaOcrScreenState extends State<PreviaOcrScreen> {
+  late List<Treino> _dias;
+  late List<String> _naoReconhecidas;
+  final TextEditingController _nomePrograma =
+      TextEditingController(text: 'Meu treino');
+
+  @override
+  void initState() {
+    super.initState();
+    _dias = widget.resultado.dias;
+    _naoReconhecidas = widget.resultado.naoReconhecidas;
+  }
+
+  @override
+  void dispose() {
+    _nomePrograma.dispose();
+    super.dispose();
+  }
+
+  Future<void> _salvar() async {
+    final dias = _dias.where((d) => d.exercicios.isNotEmpty).toList();
+    if (dias.isEmpty) {
+      aviso(context, 'Não há exercícios para salvar.');
+      return;
+    }
+    final nome = _nomePrograma.text.trim().isEmpty
+        ? 'Meu treino'
+        : _nomePrograma.text.trim();
+    appState.programas.add(
+        Programa(id: novoId(), nome: nome, tipo: 'Musculação', dias: dias));
+    await appState.salvar();
+    if (!mounted) return;
+    aviso(context, 'Treino "$nome" salvo com ${dias.length} dia(s)!');
+    abaAtual.value = 0;
+    Navigator.pop(context);
+  }
+
+  Future<void> _trocarNaPrevia(Treino t, Exercicio ex) async {
+    final novo = await Navigator.push<Exercicio>(
+      context,
+      MaterialPageRoute(
+          builder: (_) => TrocarExercicioScreen(treino: t, exercicio: ex)),
+    );
+    if (novo == null || !mounted) return;
+    setState(() {
+      ex.nome = novo.nome;
+      ex.nomeEn = novo.nomeEn;
+      ex.series = novo.series;
+      ex.repeticoes = novo.repeticoes;
+      ex.descanso = novo.descanso;
+      ex.carga = 0;
+    });
+  }
+
+  void _removerNaPrevia(Treino t, Exercicio ex) {
+    setState(() => t.exercicios.remove(ex));
+  }
+
+  Future<void> _editarNaPrevia(Treino t, Exercicio ex) async {
+    final series = TextEditingController(text: '${ex.series}');
+    final reps = TextEditingController(text: ex.repeticoes);
+    final descanso = TextEditingController(text: '${ex.descanso}');
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: kFundoCard,
+        title: Text(ex.nome),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: series,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'Séries'),
+            ),
+            TextField(
+              controller: reps,
+              decoration: const InputDecoration(labelText: 'Repetições'),
+            ),
+            TextField(
+              controller: descanso,
+              keyboardType: TextInputType.number,
+              decoration:
+                  const InputDecoration(labelText: 'Descanso (segundos)'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancelar',
+                style: TextStyle(color: Colors.white54)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Salvar'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() {
+      ex.series = paraInt(series.text, ex.series).clamp(1, 20).toInt();
+      if (reps.text.trim().isNotEmpty) ex.repeticoes = reps.text.trim();
+      ex.descanso = paraInt(descanso.text, ex.descanso).clamp(0, 600).toInt();
+    });
+  }
+
+  Future<void> _adicionarNaPrevia(Treino t) async {
+    final item = await escolherDaBiblioteca(context);
+    if (item == null || !mounted) return;
+    setState(() {
+      t.exercicios.add(Exercicio(
+        nome: item.nome,
+        nomeEn: item.en.isEmpty ? null : item.en,
+        series: 3,
+        repeticoes: '10-12',
+        descanso: 60,
+        carga: 0,
+      ));
+    });
+  }
+
+  Widget _cartaoResultado(Treino t) {
+    return Card(
+      color: Theme.of(context).colorScheme.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(t.dia,
+                style:
+                    const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            ...t.exercicios.map<Widget>((e) => Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                            '• ${e.nome} — ${e.series} × ${e.repeticoes}',
+                            style: const TextStyle(color: Colors.white70)),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.swap_horiz,
+                            color: kVolt, size: 20),
+                        tooltip: 'Trocar exercício',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => _trocarNaPrevia(t, e),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.edit_outlined, size: 20),
+                        tooltip: 'Editar séries/reps',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => _editarNaPrevia(t, e),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline,
+                            color: Colors.redAccent, size: 20),
+                        tooltip: 'Remover exercício',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => _removerNaPrevia(t, e),
+                      ),
+                    ],
+                  ),
+                )),
+            const SizedBox(height: 4),
+            TextButton.icon(
+              onPressed: () => _adicionarNaPrevia(t),
+              icon: const Icon(Icons.add, size: 18),
+              label: const Text('Adicionar exercício'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'Revisar planilha lida',
+          style: TextStyle(fontWeight: FontWeight.bold, color: kVolt),
+        ),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text(
+            'Lido no celular, sem internet. Confira tudo — o OCR pode trocar nomes parecidos ou errar números. Toque em trocar, editar ou remover para corrigir.',
+            style: TextStyle(color: Colors.white54),
+          ),
+          if (_naoReconhecidas.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Card(
+              color: const Color(0xFF3A2E00),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16)),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Não reconheci estas linhas:',
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: kAmbarDescanso)),
+                    const SizedBox(height: 6),
+                    ..._naoReconhecidas.map((l) => Padding(
+                          padding: const EdgeInsets.only(bottom: 2),
+                          child: Text('• $l',
+                              style:
+                                  const TextStyle(color: Colors.white70)),
+                        )),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Use "Adicionar exercício" no dia certo para incluí-las.',
+                      style: TextStyle(color: Colors.white54, fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          TextField(
+            controller: _nomePrograma,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: const InputDecoration(labelText: 'Nome do treino'),
+          ),
+          const SizedBox(height: 12),
+          ..._dias.map<Widget>(_cartaoResultado),
+          const SizedBox(height: 8),
+          FilledButton.icon(
+            onPressed: _salvar,
+            icon: const Icon(Icons.save),
+            label: const Text('Salvar nos meus treinos'),
+            style:
+                FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 Future<bool> garantirChave(BuildContext context) async {
@@ -6459,6 +7013,72 @@ class _HomeScreenState extends State<HomeScreen> {
     aviso(context, 'Treino "$nome" adicionado com ${dias.length} dia(s)!');
   }
 
+  /// Importação por OCR no aparelho: lê a foto com o ML Kit (sem nuvem,
+  /// sem tokens, sem chave de API) e abre a prévia editável. Se nada for
+  /// reconhecido, oferece tentar com a IA. Não pede chave de API.
+  Future<void> _importarOcr(String origem) async {
+    XFile? foto;
+    try {
+      foto = await ImagePicker().pickImage(
+        source:
+            origem == 'camera' ? ImageSource.camera : ImageSource.gallery,
+        imageQuality: 90,
+        maxWidth: 2400,
+        maxHeight: 2400,
+      );
+    } catch (e) {
+      if (mounted) aviso(context, 'Erro ao abrir a foto: $e');
+      return;
+    }
+    if (foto == null || !mounted) return;
+    setState(() => _carregando = true);
+    ResultadoOcr? resultado;
+    var erro = '';
+    try {
+      final linhas = await OcrPlanilha.reconhecerLinhas(foto.path);
+      resultado = OcrPlanilha.parseTexto(linhas);
+    } catch (e) {
+      erro = '$e';
+    } finally {
+      if (mounted) setState(() => _carregando = false);
+    }
+    if (!mounted) return;
+    if (resultado == null) {
+      aviso(context, 'Não consegui ler a foto: $erro');
+      return;
+    }
+    final res = resultado;
+    final temExercicio = res.dias.any((d) => d.exercicios.isNotEmpty);
+    if (!temExercicio) {
+      final tentarIa = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          backgroundColor: kFundoCard,
+          title: const Text('Não reconheci a planilha'),
+          content: const Text(
+              'Não achei nenhum exercício na foto. Pode estar torta, escura ou manuscrita. Quer tentar com a IA (Groq)?'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancelar',
+                  style: TextStyle(color: Colors.white54)),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Tentar com a IA'),
+            ),
+          ],
+        ),
+      );
+      if (tentarIa == true && mounted) _importar('camera');
+      return;
+    }
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => PreviaOcrScreen(resultado: res)),
+    );
+  }
+
   Future<void> _criarManual() async {
     final info = await pedirInfoPrograma(context, titulo: 'Novo treino');
     if (info == null || !mounted) return;
@@ -6520,6 +7140,26 @@ class _HomeScreenState extends State<HomeScreen> {
             onTap: () {
               Navigator.pop(context);
               _importar('file');
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.document_scanner, color: kVolt),
+            title: const Text('Tirar foto (ler no celular)'),
+            subtitle: const Text('Sem internet, sem IA na nuvem',
+                style: TextStyle(color: Colors.white54, fontSize: 12)),
+            onTap: () {
+              Navigator.pop(context);
+              _importarOcr('camera');
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.photo_library, color: kVolt),
+            title: const Text('Carregar foto (ler no celular)'),
+            subtitle: const Text('Sem internet, sem IA na nuvem',
+                style: TextStyle(color: Colors.white54, fontSize: 12)),
+            onTap: () {
+              Navigator.pop(context);
+              _importarOcr('galeria');
             },
           ),
           ListTile(
