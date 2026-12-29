@@ -637,3 +637,59 @@ bool programaCompativel(ProgramaPronto p) {
       meus.where((e) => e != 'Nenhum — só peso do corpo').toList();
   return p.equipamentos.every(marcados.contains);
 }
+
+/// Pontuação de compatibilidade de um programa pronto com o aluno (item 8:
+/// catálogo inteligente — zero tokens, na hora).
+class PontuacaoPrograma {
+  final ProgramaPronto programa;
+  final int pontos;
+  final List<String> motivos;
+  PontuacaoPrograma(this.programa, this.pontos, this.motivos);
+}
+
+/// Ordena o catálogo pela compatibilidade com o perfil do aluno (objetivo,
+/// nível, dias por semana, duração e equipamento marcado). Programas
+/// incompatíveis com o equipamento marcado ficam de fora. O objetivo
+/// "Condicionamento" do perfil equivale a "Resistência" no catálogo.
+List<PontuacaoPrograma> programasRecomendados() {
+  final perfil = appState.perfil;
+  final objetivoAluno =
+      perfil.objetivo == 'Condicionamento' ? 'Resistência' : perfil.objetivo;
+  final dias = appState.diasDesejados;
+  final minutos = appState.minutosDesejados;
+  final lista = <PontuacaoPrograma>[];
+  for (final p in kCatalogoTreinos) {
+    if (!programaCompativel(p)) continue;
+    var pontos = 0;
+    final motivos = <String>[];
+    if (objetivoAluno.isNotEmpty && p.objetivo == objetivoAluno) {
+      pontos += 40;
+      motivos.add('Seu objetivo: ${p.objetivo}');
+    }
+    if (perfil.nivel.isNotEmpty && p.nivel == perfil.nivel) {
+      pontos += 25;
+      motivos.add('Seu nível: ${p.nivel}');
+    }
+    final difDias = (p.diasPorSemana - dias).abs();
+    if (difDias == 0) {
+      pontos += 20;
+      motivos.add('${p.diasPorSemana} dias/semana, como você quer');
+    } else if (difDias == 1) {
+      pontos += 10;
+    }
+    final difMin = (p.duracaoMin - minutos).abs();
+    if (difMin <= 10) {
+      pontos += 15;
+      motivos.add('~${p.duracaoMin} min por treino');
+    } else if (difMin <= 20) {
+      pontos += 8;
+    }
+    if (appState.equipamentos.isNotEmpty) {
+      pontos += 10;
+      motivos.add('Dá para fazer com seu equipamento');
+    }
+    lista.add(PontuacaoPrograma(p, pontos, motivos));
+  }
+  lista.sort((a, b) => b.pontos.compareTo(a.pontos));
+  return lista;
+}

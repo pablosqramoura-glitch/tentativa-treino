@@ -7,8 +7,9 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:google_generative_ai/google_generative_ai.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
+import 'package:health/health.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
@@ -20,7 +21,7 @@ import 'catalogo_treinos.dart';
 String novoId() => DateTime.now().microsecondsSinceEpoch.toString();
 
 /// Versão do app (manter igual à do pubspec.yaml). Vai no backup em arquivo.
-const String kVersaoApp = '2.5.8';
+const String kVersaoApp = '2.5.9';
 
 /// Identidade visual (redesign 2.5.5): fundo quase preto, cartões grafite e
 /// UM único acento verde-limão. Para ajustar o visual, mexa só aqui e no
@@ -120,6 +121,229 @@ bool ehExercicioDeTempo(Exercicio ex) =>
 /// Duração do timer de execução: a gravada no exercício, ou 60 s quando não
 /// há duração gravada.
 int duracaoTempo(Exercicio ex) => segundosDeTempo(ex.repeticoes) ?? 60;
+
+/// Distância em km com 1 casa ("3,2 km").
+String fmtKm(double metros) =>
+    '${(metros / 1000).toStringAsFixed(1).replaceAll('.', ',')} km';
+
+/// Ritmo em min/km ("5:42 /km"); '--:-- /km' quando não há distância.
+String fmtRitmo(double segundosPorKm) {
+  if (segundosPorKm <= 0 || segundosPorKm.isInfinite) return '--:-- /km';
+  final total = segundosPorKm.round();
+  return '${total ~/ 60}:${(total % 60).toString().padLeft(2, '0')} /km';
+}
+
+/// Batimentos do relógio, lidos no celular via Health Connect (o Samsung
+/// Health sincroniza os dados do Galaxy Watch lá). Não é ao vivo no
+/// relógio: mostrar o batimento AO VIVO na tela do relógio exigiria um app
+/// Wear OS nativo (projeto separado). Aqui o app lê a amostra mais recente
+/// (até 30 min atrás) e mostra no treino, no descanso e nas configurações.
+class FrequenciaCardiaca {
+  FrequenciaCardiaca._();
+
+  static final Health _health = Health();
+
+  /// Último batimento lido (bpm) e quando foi medido. Null = sem leitura.
+  static int? ultimoBpm;
+  static DateTime? ultimaMedicao;
+
+  /// Motivo da última falha (para mostrar na tela, sem detalhe técnico).
+  static String? ultimoErro;
+
+  /// Pede a permissão do Health Connect (só na primeira vez) e lê o
+  /// batimento mais recente. Retorna null quando não há leitura ou quando o
+  /// Health Connect não está disponível; nesse caso [ultimoErro] explica.
+  static Future<int?> lerUltimo() async {
+    try {
+      await _health.configure();
+      final tem = await _health.hasPermissions([HealthDataType.HEART_RATE]);
+      if (tem != true) {
+        final ok = await _health.requestAuthorization(
+          [HealthDataType.HEART_RATE],
+          permissions: [HealthDataAccess.READ],
+        );
+        if (!ok) {
+          ultimoErro = 'Permissão negada no Health Connect.';
+          return null;
+        }
+      }
+      final agora = DateTime.now();
+      final pontos = await _health.getHealthDataFromTypes(
+        agora.subtract(const Duration(minutes: 30)),
+        agora,
+        [HealthDataType.HEART_RATE],
+      );
+      HealthDataPoint? recente;
+      for (final p in pontos) {
+        if (p.value is NumericHealthValue) {
+          if (recente == null || p.dateFrom.isAfter(recente.dateFrom)) {
+            recente = p;
+          }
+        }
+      }
+      if (recente == null) {
+        ultimoErro = 'Sem batimento recente no Health Connect.';
+        return null;
+      }
+      ultimoBpm = (recente.value as NumericHealthValue).numericValue.round();
+      ultimaMedicao = recente.dateFrom;
+      ultimoErro = null;
+      return ultimoBpm;
+    } catch (_) {
+      ultimoErro =
+          'Health Connect indisponível — confira se o app Health Connect está instalado e se o relógio sincroniza com ele.';
+      return null;
+    }
+  }
+
+  /// Texto curto para a tela ("82 bpm" ou "—").
+  static String get rotulo => ultimoBpm == null ? '—' : '$ultimoBpm bpm';
+}
+
+/// GPS da corrida: distância, tempo e ritmo ao vivo, e a rota desenhada
+/// depois (sem mapa e sem chave de API — o trajeto é desenhado num canvas
+/// com os pontos do GPS). Só funciona com o app aberto e o GPS ligado.
+class CorridaTracker {
+  CorridaTracker({required this.aoAtualizar});
+
+  final VoidCallback aoAtualizar;
+
+  StreamSubscription<Position>? _sub;
+  Timer? _relogio;
+  final List<Position> pontos = [];
+  DateTime? _inicio;
+  DateTime? _fim;
+
+  bool get rodando => _sub != null;
+  bool get temDados => pontos.isNotEmpty;
+
+  /// Distância percorrida em metros (soma dos trechos entre pontos).
+  double get distanciaM {
+    var total = 0.0;
+    for (var i = 1; i < pontos.length; i++) {
+      total += Geolocator.distanceBetween(
+        pontos[i - 1].latitude,
+        pontos[i - 1].longitude,
+        pontos[i].latitude,
+        pontos[i].longitude,
+      );
+    }
+    return total;
+  }
+
+  Duration get decorrido {
+    final ini = _inicio;
+    if (ini == null) return Duration.zero;
+    return (_fim ?? DateTime.now()).difference(ini);
+  }
+
+  /// Segundos por km (0 quando não há distância).
+  double get segundosPorKm {
+    if (distanciaM < 10 || decorrido.inSeconds <= 0) return 0;
+    return decorrido.inSeconds / (distanciaM / 1000);
+  }
+
+  String get resumo {
+    if (!temDados) return '';
+    return '${fmtKm(distanciaM)} • ${fmtMmSs(decorrido.inSeconds)} • ${fmtRitmo(segundosPorKm)}';
+  }
+
+  /// Liga o GPS. Retorna null quando ligou, ou a mensagem do problema.
+  Future<String?> iniciar() async {
+    if (rodando) return null;
+    if (!await Geolocator.isLocationServiceEnabled()) {
+      return 'Ative o GPS do celular para registrar a rota.';
+    }
+    var perm = await Geolocator.checkPermission();
+    if (perm == LocationPermission.denied) {
+      perm = await Geolocator.requestPermission();
+    }
+    if (perm == LocationPermission.denied ||
+        perm == LocationPermission.deniedForever) {
+      return 'Permissão de localização negada — libere em Ajustes > Treino AI > Localização.';
+    }
+    _inicio = DateTime.now();
+    _fim = null;
+    pontos.clear();
+    _sub = Geolocator.getPositionStream(
+      locationSettings: const LocationSettings(
+        accuracy: LocationAccuracy.best,
+        distanceFilter: 5,
+      ),
+    ).listen((p) {
+      pontos.add(p);
+      aoAtualizar();
+    });
+    _relogio =
+        Timer.periodic(const Duration(seconds: 1), (_) => aoAtualizar());
+    return null;
+  }
+
+  void parar() {
+    _sub?.cancel();
+    _sub = null;
+    _relogio?.cancel();
+    _relogio = null;
+    _fim ??= DateTime.now();
+    aoAtualizar();
+  }
+
+  void descartar() {
+    parar();
+    pontos.clear();
+    _inicio = null;
+    _fim = null;
+  }
+}
+
+/// Desenha a rota da corrida num canvas (sem mapa, sem chave de API).
+class _RotaPainter extends CustomPainter {
+  final List<Position> pontos;
+  _RotaPainter(this.pontos);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (pontos.length < 2) return;
+    var minLat = pontos.first.latitude;
+    var maxLat = minLat;
+    var minLng = pontos.first.longitude;
+    var maxLng = minLng;
+    for (final p in pontos) {
+      if (p.latitude < minLat) minLat = p.latitude;
+      if (p.latitude > maxLat) maxLat = p.latitude;
+      if (p.longitude < minLng) minLng = p.longitude;
+      if (p.longitude > maxLng) maxLng = p.longitude;
+    }
+    final dLat = (maxLat - minLat).abs() < 0.0001 ? 0.0001 : maxLat - minLat;
+    final dLng = (maxLng - minLng).abs() < 0.0001 ? 0.0001 : maxLng - minLng;
+    const pad = 16.0;
+    Offset para(Position p) => Offset(
+          pad + (p.longitude - minLng) / dLng * (size.width - pad * 2),
+          pad +
+              (1 - (p.latitude - minLat) / dLat) * (size.height - pad * 2),
+        );
+    final caminho = Path()
+      ..moveTo(para(pontos.first).dx, para(pontos.first).dy);
+    for (var i = 1; i < pontos.length; i++) {
+      caminho.lineTo(para(pontos[i]).dx, para(pontos[i]).dy);
+    }
+    canvas.drawPath(
+      caminho,
+      Paint()
+        ..color = kVolt
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
+    // Início (verde-limão) e fim (âmbar).
+    canvas.drawCircle(para(pontos.first), 6, Paint()..color = kVolt);
+    canvas.drawCircle(para(pontos.last), 6, Paint()..color = kAmbarDescanso);
+  }
+
+  @override
+  bool shouldRepaint(covariant _RotaPainter old) => old.pontos != pontos;
+}
 
 class Exercicio {
   String nome;
@@ -246,12 +470,17 @@ class Sessao {
   final String treinoNome;
   final List<SessaoItem> itens;
 
+  /// Resumo da corrida, quando houve GPS (ex.: "3,2 km • 18:24 • 5:45 /km").
+  /// Null para treinos sem corrida; backups antigos não têm o campo.
+  final String? corridaResumo;
+
   Sessao({
     required this.id,
     required this.data,
     required this.treinoId,
     required this.treinoNome,
     required this.itens,
+    this.corridaResumo,
   });
 
   factory Sessao.fromJson(Map<String, dynamic> j) {
@@ -268,6 +497,7 @@ class Sessao {
       treinoId: '${j['treinoId'] ?? ''}',
       treinoNome: '${j['treinoNome'] ?? ''}',
       itens: itens,
+      corridaResumo: textoOuNulo(j['corridaResumo']),
     );
   }
 
@@ -277,6 +507,7 @@ class Sessao {
         'treinoId': treinoId,
         'treinoNome': treinoNome,
         'itens': itens.map((i) => i.toJson()).toList(),
+        'corridaResumo': corridaResumo,
       };
 }
 
@@ -1143,7 +1374,6 @@ String? grupoDe(String nomePt) {
   return null;
 }
 
-const String kModeloPadrao = 'gemini-2.5-flash';
 const String kGroqModeloPadrao = 'qwen/qwen3.8-27b';
 
 /// Chave da Groq embutida na hora de gerar o APK (segredo GROQ_API_KEY do GitHub).
@@ -1162,6 +1392,8 @@ const List<String> kChavesBackupArquivo = [
   'pesagens_v1',
   'medidas_v1',
   'fotos_v1',
+  'recomendacao_dias',
+  'recomendacao_min',
 ];
 
 /// Backup em arquivo (Configurações > Exportar/Importar backup).
@@ -1290,11 +1522,8 @@ class AppState extends ChangeNotifier {
   List<Programa> programas = [];
   List<Sessao> historico = [];
 
-  /// 'groq' ou 'gemini'
-  String provedor = 'groq';
-
-  String apiKey = ''; // chave do Gemini
-  String modelo = kModeloPadrao; // modelo do Gemini
+  // Provedor único: Groq (a chave vem embutida no build). O Gemini foi
+  // removido na v2.5.9 — não há mais tela de chave (item 6).
   String groqKey = '';
   String groqModelo = kGroqModeloPadrao;
 
@@ -1308,6 +1537,11 @@ class AppState extends ChangeNotifier {
   PerfilUsuario perfil = PerfilUsuario.vazio();
   List<String> equipamentos = [];
 
+  /// Preferência para a recomendação do catálogo (item 8): dias por semana
+  /// e minutos por treino. Padrão 3 dias / 45 min.
+  int diasDesejados = 3;
+  int minutosDesejados = 45;
+
   /// Evolução (tudo local e opcional): pesagens, medidas e fotos.
   List<Pesagem> pesagens = [];
   List<Medida> medidas = [];
@@ -1315,8 +1549,8 @@ class AppState extends ChangeNotifier {
 
   bool get groqEmbutida => kGroqEmbutida.isNotEmpty;
   String get groqKeyEfetiva => groqEmbutida ? kGroqEmbutida : groqKey;
-  String get chaveAtiva => provedor == 'groq' ? groqKeyEfetiva : apiKey;
-  String get nomeProvedor => provedor == 'groq' ? 'Groq' : 'Gemini';
+  String get chaveAtiva => groqKeyEfetiva;
+  String get nomeProvedor => 'Groq';
 
   /// Todos os dias de treino de todos os programas.
   Iterable<Treino> get todosTreinos => programas.expand((p) => p.dias);
@@ -1332,9 +1566,6 @@ class AppState extends ChangeNotifier {
 
   Future<void> carregar() async {
     final p = await SharedPreferences.getInstance();
-    provedor = p.getString('provedor') ?? 'groq';
-    apiKey = p.getString('geminiKey') ?? '';
-    modelo = p.getString('modelo') ?? kModeloPadrao;
     groqKey = p.getString('groqKey') ?? '';
     avisosAtivos = p.getBool('avisos') ?? true;
     try {
@@ -1363,6 +1594,15 @@ class AppState extends ChangeNotifier {
             (jsonDecode(eq) as List).map((e) => '$e').toList();
       }
     } catch (_) {}
+    // Preferência da recomendação do catálogo (item 8).
+    diasDesejados = paraInt(
+            p.getString('recomendacao_dias') ?? p.getInt('recomendacao_dias'),
+            3)
+        .clamp(1, 7);
+    minutosDesejados = paraInt(
+            p.getString('recomendacao_min') ?? p.getInt('recomendacao_min'),
+            45)
+        .clamp(15, 120);
     // Evolução (pesagens, medidas, fotos): erro de leitura não apaga nada.
     try {
       final pe = p.getString('pesagens_v1');
@@ -1789,23 +2029,11 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<void> salvarConfig({
-    required String novoProvedor,
-    required String chaveGemini,
-    required String modeloGemini,
-    required String chaveGroq,
-    required String modeloGroq,
-  }) async {
+  /// Salva só o modelo da Groq (a chave vem embutida no build; não há
+  /// mais tela de chave desde a v2.5.9).
+  Future<void> salvarConfig({required String modeloGroq}) async {
     final p = await SharedPreferences.getInstance();
-    provedor = novoProvedor;
-    apiKey = chaveGemini;
-    modelo = modeloGemini.isEmpty ? kModeloPadrao : modeloGemini;
-    groqKey = chaveGroq;
     groqModelo = modeloGroq.isEmpty ? kGroqModeloPadrao : modeloGroq;
-    await p.setString('provedor', provedor);
-    await p.setString('geminiKey', apiKey);
-    await p.setString('modelo', modelo);
-    await p.setString('groqKey', groqKey);
     await p.setString('groqModelo', groqModelo);
     notifyListeners();
   }
@@ -1814,6 +2042,17 @@ class AppState extends ChangeNotifier {
     avisosAtivos = v;
     final p = await SharedPreferences.getInstance();
     await p.setBool('avisos', v);
+    notifyListeners();
+  }
+
+  /// Salva a preferência da recomendação do catálogo (item 8). Guardada
+  /// como texto para entrar no backup em arquivo, como as outras chaves.
+  Future<void> salvarRecomendacao(int dias, int minutos) async {
+    diasDesejados = dias.clamp(1, 7);
+    minutosDesejados = minutos.clamp(15, 120);
+    final p = await SharedPreferences.getInstance();
+    await p.setString('recomendacao_dias', '$diasDesejados');
+    await p.setString('recomendacao_min', '$minutosDesejados');
     notifyListeners();
   }
 
@@ -2551,22 +2790,7 @@ Se houver vários dias de treino (A, B, C...), devolva um item da lista para cad
     }
   }
 
-  // ---------- provedores ----------
-
-  static Future<String> _gerarGemini(
-      String prompt, Uint8List? bytes, String? mime) async {
-    final model = GenerativeModel(
-      model: appState.modelo,
-      apiKey: appState.apiKey,
-      generationConfig: GenerationConfig(responseMimeType: 'application/json'),
-    );
-    final partes = <Part>[TextPart(prompt)];
-    if (bytes != null && mime != null) {
-      partes.add(DataPart(mime, bytes));
-    }
-    final resp = await model.generateContent([Content.multi(partes)]);
-    return resp.text ?? '';
-  }
+  // ---------- provedor único: Groq (a chave vem embutida no build) ----------
 
   static Future<String> _gerarGroq(
       String prompt, Uint8List? bytes, String? mime) async {
@@ -2576,7 +2800,7 @@ Se houver vários dias de treino (A, B, C...), devolva um item da lista para cad
     if (bytes != null && mime != null) {
       if (mime == 'application/pdf') {
         throw IaAviso(
-            'A Groq lê só imagens (foto, JPG ou PNG). Para PDF, tire um print da planilha ou troque para o Gemini nas configurações.');
+            'A Groq lê só imagens (foto, JPG ou PNG). Para PDF, tire um print da planilha.');
       }
       final b64 = base64Encode(bytes);
       if (b64.length > 4000000) {
@@ -2629,7 +2853,7 @@ Se houver vários dias de treino (A, B, C...), devolva um item da lista para cad
             ? ' (limite de $limite tokens por minuto; o pedido tinha $pedido)'
             : '';
         throw IaAviso(
-            'A Groq recusou o pedido porque ele ficou grande demais para o plano gratuito (limite de 8.000 tokens por minuto)$numeros. Tente gerar com menos dias por vez ou troque para o Gemini nas configurações.');
+            'A Groq recusou o pedido porque ele ficou grande demais para o plano gratuito (limite de 8.000 tokens por minuto)$numeros. Tente gerar com menos dias por vez.');
       }
       throw Exception('Groq ${resp.statusCode}: $corpo');
     }
@@ -2640,12 +2864,7 @@ Se houver vários dias de treino (A, B, C...), devolva um item da lista para cad
 
   static Future<String> _gerar(String prompt,
       {Uint8List? bytes, String? mime}) {
-    return _comRetentativa(() {
-      if (appState.provedor == 'groq') {
-        return _gerarGroq(prompt, bytes, mime);
-      }
-      return _gerarGemini(prompt, bytes, mime);
-    });
+    return _comRetentativa(() => _gerarGroq(prompt, bytes, mime));
   }
 
   static List<Treino> _treinosDeJson(String bruto) {
@@ -2982,7 +3201,7 @@ String mensagemErro(Object e) {
       baixo.contains('permission_denied') ||
       baixo.contains('401') ||
       baixo.contains('403')) {
-    return 'Chave da IA inválida ou sem permissão. Confira em Configurações.';
+    return 'Chave da IA inválida ou sem permissão — a chave vem embutida no app; se o erro persistir, reinstale a versão oficial.';
   }
   // (Sem atalho genérico para 413/"too large" aqui: um 413 da Groq sem imagem
   // é o teto de tokens por minuto do plano gratuito, e já chega como IaAviso
@@ -3557,32 +3776,27 @@ class _PreviaOcrScreenState extends State<PreviaOcrScreen> {
   }
 }
 
+/// A IA só funciona com a chave da Groq embutida no build. Se ela não
+/// estiver lá (build sem o segredo), avisa — não há mais tela de chave
+/// desde a v2.5.9 (item 6).
 Future<bool> garantirChave(BuildContext context) async {
   if (appState.chaveAtiva.isNotEmpty) return true;
-  final ir = await showDialog<bool>(
+  await showDialog<void>(
     context: context,
     builder: (context) => AlertDialog(
       backgroundColor: kFundoCard,
-      title: Text('Chave da ${appState.nomeProvedor} necessária'),
-      content: Text(
-          'Para usar a IA, cadastre sua chave da ${appState.nomeProvedor} nas configurações.'),
+      title: const Text('IA indisponível'),
+      content: const Text(
+          'A chave da Groq não está neste app. Reinstale a versão oficial do Treino AI — a chave já vem embutida nela.'),
       actions: [
         TextButton(
-          onPressed: () => Navigator.pop(context, false),
-          child: const Text('Cancelar', style: TextStyle(color: Colors.white54)),
-        ),
-        TextButton(
-          onPressed: () => Navigator.pop(context, true),
-          child: const Text('Abrir configurações'),
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Fechar'),
         ),
       ],
     ),
   );
-  if (ir == true && context.mounted) {
-    await Navigator.push(
-        context, MaterialPageRoute(builder: (_) => const ConfigScreen()));
-  }
-  return appState.chaveAtiva.isNotEmpty;
+  return false;
 }
 
 Future<bool> confirmar(BuildContext context, String titulo, String texto) async {
@@ -3840,7 +4054,7 @@ class Notificacoes {
   }
 
   static Future<bool> _agendar(int segundos, String titulo, String corpo,
-      {bool teste = false}) async {
+      {bool teste = false, bool alarme = false}) async {
     if (segundos <= 0) return false;
     try {
       return (await _canal.invokeMethod<bool>('agendar', {
@@ -3848,6 +4062,7 @@ class Notificacoes {
             'titulo': titulo,
             'corpo': corpo,
             'teste': teste,
+            'alarme': alarme,
           })) ??
           false;
     } catch (_) {
@@ -3857,7 +4072,8 @@ class Notificacoes {
 
   /// Aviso de fim de descanso com contexto para o relógio: qual exercício,
   /// em qual série e qual é o próximo. O Kotlin (workflow) mostra isso na
-  /// notificação espelhada no Watch, com vibração forte e ação Pausar.
+  /// notificação espelhada no Watch, com vibração de alarme (contínua, sem
+  /// som) e ação Pausar. O [alarme] pede o modo alarme no Android.
   static Future<bool> agendarFimDescanso(
     int segundos,
     String exercicio, {
@@ -3872,7 +4088,8 @@ class Notificacoes {
         ? ''
         : ' Próximo: $proximoExercicio.';
     return _agendar(segundos, 'Descanso acabou! • $exercicio',
-        'Hora de voltar: $serieTxt$exercicio.$proxTxt');
+        'Hora de voltar: $serieTxt$exercicio.$proxTxt',
+        alarme: true);
   }
 
   static Future<void> cancelarDescanso() async {
@@ -3885,14 +4102,16 @@ class Notificacoes {
       10, 'Treino AI', 'Teste: se o relógio vibrou, está tudo certo!',
       teste: true);
 
-  /// Mostra o aviso imediatamente (sem alarme).
+  /// Mostra o aviso imediatamente (sem alarme nativo, mas com vibração de
+  /// alarme quando [alarme] é verdadeiro).
   static Future<bool> notificarAgora(String titulo, String corpo,
-      {bool teste = false}) async {
+      {bool teste = false, bool alarme = false}) async {
     try {
       return (await _canal.invokeMethod<bool>('notificarAgora', {
             'titulo': titulo,
             'corpo': corpo,
             'teste': teste,
+            'alarme': alarme,
           })) ??
           false;
     } catch (_) {
@@ -3913,8 +4132,14 @@ class Notificacoes {
     final proxTxt = proximoExercicio == null || proximoExercicio.isEmpty
         ? ''
         : ' Próximo: $proximoExercicio.';
+    // Batimento, quando já foi lido: só dá para incluir aqui (com o app
+    // aberto); o alarme agendado dispara no Kotlin, sem acesso ao dado.
+    final fcTxt = FrequenciaCardiaca.ultimoBpm == null
+        ? ''
+        : ' ♥ ${FrequenciaCardiaca.ultimoBpm} bpm';
     await notificarAgora('Descanso acabou! • $exercicio',
-        'Hora de voltar: $serieTxt$exercicio.$proxTxt');
+        'Hora de voltar: $serieTxt$exercicio.$proxTxt$fcTxt',
+        alarme: true);
   }
 
   static Future<String> diagnostico() async {
@@ -4390,47 +4615,41 @@ class ConfigScreen extends StatefulWidget {
 }
 
 class _ConfigScreenState extends State<ConfigScreen> {
-  late final TextEditingController _chaveGroq;
   late final TextEditingController _modeloGroq;
-  late final TextEditingController _chaveGemini;
-  late final TextEditingController _modeloGemini;
-  late String _provedor;
-  bool _ocultar = true;
+  String _fcStatus = '';
 
   @override
   void initState() {
     super.initState();
-    _provedor = appState.provedor;
-    _chaveGroq = TextEditingController(text: appState.groqKey);
     _modeloGroq = TextEditingController(text: appState.groqModelo);
-    _chaveGemini = TextEditingController(text: appState.apiKey);
-    _modeloGemini = TextEditingController(text: appState.modelo);
+    if (FrequenciaCardiaca.ultimoBpm != null) {
+      _fcStatus = 'Último batimento: ${FrequenciaCardiaca.rotulo}.';
+    }
   }
 
   @override
   void dispose() {
-    _chaveGroq.dispose();
     _modeloGroq.dispose();
-    _chaveGemini.dispose();
-    _modeloGemini.dispose();
     super.dispose();
   }
 
   Future<void> _salvar() async {
-    await appState.salvarConfig(
-      novoProvedor: _provedor,
-      chaveGemini: _chaveGemini.text.trim(),
-      modeloGemini: _modeloGemini.text.trim(),
-      chaveGroq: _chaveGroq.text.trim(),
-      modeloGroq: _modeloGroq.text.trim(),
-    );
+    await appState.salvarConfig(modeloGroq: _modeloGroq.text.trim());
     if (!mounted) return;
-    if (_provedor == 'groq' && _chaveGroq.text.trim().startsWith('xai-')) {
-      aviso(context,
-          'Salvo, mas essa chave parece ser do Grok (xAI), que é outro serviço. A Groq (groq.com) usa chaves que começam com gsk_.');
-    } else {
-      aviso(context, 'Configurações salvas.');
-    }
+    aviso(context, 'Configurações salvas.');
+  }
+
+  /// Conecta o relógio: pede a permissão do Health Connect e lê o
+  /// batimento mais recente do Galaxy Watch.
+  Future<void> _conectarRelogio() async {
+    setState(() => _fcStatus = 'Conectando ao Health Connect...');
+    final bpm = await FrequenciaCardiaca.lerUltimo();
+    if (!mounted) return;
+    setState(() {
+      _fcStatus = bpm == null
+          ? (FrequenciaCardiaca.ultimoErro ?? 'Não consegui ler o batimento.')
+          : 'Relógio conectado! Último batimento: ${FrequenciaCardiaca.rotulo}.';
+    });
   }
 
   Future<void> _copiarBackup() async {
@@ -4586,14 +4805,6 @@ class _ConfigScreenState extends State<ConfigScreen> {
     }
   }
 
-  InputDecoration _campoChave(String rotulo) => InputDecoration(
-        labelText: rotulo,
-        suffixIcon: IconButton(
-          icon: Icon(_ocultar ? Icons.visibility : Icons.visibility_off),
-          onPressed: () => setState(() => _ocultar = !_ocultar),
-        ),
-      );
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -4607,69 +4818,25 @@ class _ConfigScreenState extends State<ConfigScreen> {
                   fontWeight: FontWeight.bold,
                   color: kVolt)),
           const SizedBox(height: 12),
-          SegmentedButton<String>(
-            segments: const [
-              ButtonSegment(value: 'groq', label: Text('Groq')),
-              ButtonSegment(value: 'gemini', label: Text('Gemini')),
-            ],
-            selected: {_provedor},
-            onSelectionChanged: (s) => setState(() => _provedor = s.first),
+          const ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.lock, color: kVolt),
+            title: Text('Groq — chave já está no app'),
+            subtitle: Text(
+              'A chave vem embutida no app e não precisa ser digitada. A Groq lê só imagens: foto ou JPG/PNG, não PDF.',
+              style: TextStyle(color: Colors.white54),
+            ),
           ),
-          const SizedBox(height: 16),
-          if (_provedor == 'groq') ...[
-            const Text(
-              'Chave gratuita em console.groq.com/keys (começa com gsk_). A Groq lê só imagens: foto ou JPG/PNG, não PDF.',
-              style: TextStyle(color: Colors.white54),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _modeloGroq,
+            decoration: const InputDecoration(
+              labelText: 'Modelo (com suporte a imagem)',
+              helperText:
+                  'Se der erro de modelo, veja a lista atual em console.groq.com/docs/models.',
+              helperMaxLines: 2,
             ),
-            const SizedBox(height: 12),
-            if (appState.groqEmbutida)
-              const ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.lock, color: kVolt),
-                title: Text('Chave da Groq já está no app'),
-                subtitle: Text(
-                  'Fica oculta e não precisa ser digitada.',
-                  style: TextStyle(color: Colors.white54),
-                ),
-              )
-            else
-              TextField(
-                controller: _chaveGroq,
-                obscureText: _ocultar,
-                decoration: _campoChave('Chave da Groq'),
-              ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _modeloGroq,
-              decoration: const InputDecoration(
-                labelText: 'Modelo (com suporte a imagem)',
-                helperText:
-                    'Se der erro de modelo, veja a lista atual em console.groq.com/docs/models.',
-                helperMaxLines: 2,
-              ),
-            ),
-          ] else ...[
-            const Text(
-              'Chave gratuita no Google AI Studio (aistudio.google.com). Lê foto e PDF.',
-              style: TextStyle(color: Colors.white54),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _chaveGemini,
-              obscureText: _ocultar,
-              decoration: _campoChave('Chave do Gemini'),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _modeloGemini,
-              decoration: const InputDecoration(
-                labelText: 'Modelo',
-                helperText:
-                    'Se o Google aposentar este modelo, troque o nome aqui.',
-                helperMaxLines: 2,
-              ),
-            ),
-          ],
+          ),
           const SizedBox(height: 16),
           FilledButton(onPressed: _salvar, child: const Text('Salvar')),
           const SizedBox(height: 32),
@@ -4680,20 +4847,36 @@ class _ConfigScreenState extends State<ConfigScreen> {
                   color: kVolt)),
           const SizedBox(height: 4),
           const Text(
-            'Quando o descanso acaba, o app envia uma notificação que aparece no relógio e o faz vibrar. Em Ajustes do Android, deixe a bateria do Treino AI como "Sem restrições" para o aviso não atrasar, e no app do relógio (Galaxy Wearable) deixe as notificações do Treino AI ligadas.',
+            'Quando o descanso acaba, o relógio vibra como um alarme (só vibração, sem som) até você dispensar. Em Ajustes do Android, deixe a bateria do Treino AI como "Sem restrições" para o aviso não atrasar, e no app do relógio (Galaxy Wearable) deixe as notificações do Treino AI ligadas.',
             style: TextStyle(color: Colors.white54),
           ),
           const SizedBox(height: 12),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Avisar ao fim do descanso'),
-            subtitle: const Text('Notificação no celular e no relógio'),
+            subtitle: const Text('Vibração de alarme no celular e no relógio'),
             value: appState.avisosAtivos,
             onChanged: (v) async {
               await appState.salvarAvisos(v);
               if (mounted) setState(() {});
             },
           ),
+          const SizedBox(height: 12),
+          const Text(
+            'Batimentos do relógio (Galaxy Watch): o app lê o batimento mais recente pelo Health Connect — o Samsung Health sincroniza os dados do relógio lá. Ao vivo na tela do relógio só com um app de relógio próprio, que ainda não existe.',
+            style: TextStyle(color: Colors.white54),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: _conectarRelogio,
+            icon: const Icon(Icons.favorite),
+            label: const Text('Conectar relógio (Health Connect)'),
+          ),
+          if (_fcStatus.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(_fcStatus, style: const TextStyle(color: Colors.white70)),
+          ],
+          const SizedBox(height: 8),
           OutlinedButton.icon(
             onPressed: () async {
               final ok = await Notificacoes.pedirPermissao();
@@ -5075,17 +5258,35 @@ class TreinoScreen extends StatefulWidget {
   State<TreinoScreen> createState() => _TreinoScreenState();
 }
 
-class _TreinoScreenState extends State<TreinoScreen> {
+class _TreinoScreenState extends State<TreinoScreen>
+    with WidgetsBindingObserver {
   final Map<Exercicio, int> _feitas = {};
   Timer? _timer;
   int _total = 0;
   int _restante = 0;
+  // Horário em que o descanso acaba. O visor é calculado a partir dele —
+  // se a tela bloqueia e o app pausa, ao voltar o restante é recalculado
+  // e nunca mostra tempo que já passou (item 2).
+  DateTime? _fimDescanso;
   String _nomeDescanso = '';
   bool _carregando = false;
   bool _descansoPausado = false;
   int _serieAtualDescanso = 0;
   int _serieTotalDescanso = 0;
   String? _proximoDescanso;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Tela bloqueada e volta: o timer em tela pausa junto com o app, mas o
+    // horário de fim não mente — recalcula na hora.
+    if (state == AppLifecycleState.resumed) _sincronizarDescanso();
+  }
 
   Treino? get _treino {
     for (final t in appState.todosTreinos) {
@@ -5096,12 +5297,38 @@ class _TreinoScreenState extends State<TreinoScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     Notificacoes.cancelarDescanso();
     super.dispose();
   }
 
   // ---------- Descanso ----------
+  //
+  // O fim do descanso é um HORÁRIO (DateTime), não uma contagem que desce:
+  // se a tela bloqueia e o app pausa, ao voltar o visor recalcula o
+  // restante a partir do horário — nunca mostra tempo que já passou.
+
+  /// Recalcula o restante a partir do horário de fim. Retorna true quando
+  /// o descanso acabou (e dispara o aviso).
+  bool _sincronizarDescanso() {
+    final fim = _fimDescanso;
+    if (fim == null || _descansoPausado) return false;
+    final restante = fim.difference(DateTime.now()).inSeconds;
+    if (restante <= 0) {
+      _timer?.cancel();
+      _fimDescanso = null;
+      HapticFeedback.heavyImpact();
+      Notificacoes.avisarFimAgora(_nomeDescanso,
+          serieAtual: _serieAtualDescanso,
+          serieTotal: _serieTotalDescanso,
+          proximoExercicio: _proximoDescanso);
+      if (mounted) setState(() => _restante = 0);
+      return true;
+    }
+    if (mounted) setState(() => _restante = restante);
+    return false;
+  }
 
   void _iniciarDescanso(int segundos, String nome,
       {int serieAtual = 0, int serieTotal = 0, String? proximo}) {
@@ -5110,9 +5337,11 @@ class _TreinoScreenState extends State<TreinoScreen> {
       setState(() {
         _total = 0;
         _restante = 0;
+        _fimDescanso = null;
       });
       return;
     }
+    _fimDescanso = DateTime.now().add(Duration(seconds: segundos));
     setState(() {
       _total = segundos;
       _restante = segundos;
@@ -5129,17 +5358,7 @@ class _TreinoScreenState extends State<TreinoScreen> {
         t.cancel();
         return;
       }
-      if (_restante <= 1) {
-        t.cancel();
-        HapticFeedback.heavyImpact();
-        Notificacoes.avisarFimAgora(_nomeDescanso,
-            serieAtual: _serieAtualDescanso,
-            serieTotal: _serieTotalDescanso,
-            proximoExercicio: _proximoDescanso);
-        setState(() => _restante = 0);
-      } else {
-        setState(() => _restante--);
-      }
+      if (_sincronizarDescanso()) t.cancel();
     });
   }
 
@@ -5153,7 +5372,9 @@ class _TreinoScreenState extends State<TreinoScreen> {
           serieTotal: _serieTotalDescanso,
           proximo: _proximoDescanso);
     } else {
+      _sincronizarDescanso();
       _timer?.cancel();
+      _fimDescanso = null;
       Notificacoes.cancelarDescanso();
       setState(() => _descansoPausado = true);
     }
@@ -5161,6 +5382,7 @@ class _TreinoScreenState extends State<TreinoScreen> {
 
   void _fecharDescanso() {
     _timer?.cancel();
+    _fimDescanso = null;
     Notificacoes.cancelarDescanso();
     if (!mounted) return;
     setState(() {
@@ -5758,12 +5980,16 @@ class ModoTreinoScreen extends StatefulWidget {
   State<ModoTreinoScreen> createState() => _ModoTreinoScreenState();
 }
 
-class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
+class _ModoTreinoScreenState extends State<ModoTreinoScreen>
+    with WidgetsBindingObserver {
   int _i = 0;
   final Map<Exercicio, int> _feitas = {};
   Timer? _timer;
   int _total = 0;
   int _restante = 0;
+  // Horário em que o descanso acaba (mesma correção do item 2 aplicada na
+  // tela de treino: o visor recalcula a partir do horário ao voltar).
+  DateTime? _fimDescanso;
   String _nomeDescanso = '';
   bool _descansoPausado = false;
   int _serieAtualDescanso = 0;
@@ -5776,15 +6002,50 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
   int _tempoTotal = 0;
   int _tempoRestante = 0;
   bool _tempoRodando = false;
+  // Horário em que a série de tempo acaba (mesma lógica do descanso).
+  DateTime? _fimTempo;
+
+  // ---------- GPS da corrida (item 3) e batimentos (item 4) ----------
+  late final CorridaTracker _corrida = CorridaTracker(aoAtualizar: () {
+    if (mounted) setState(() {});
+  });
+  Timer? _timerFc;
+  bool _fcCarregando = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _restaurar();
     final t = _treino;
     if (t != null && t.exercicios.isNotEmpty) {
       _armarTempo(t.exercicios[_i.clamp(0, t.exercicios.length - 1)]);
     }
+    // Batimentos: lê o mais recente do relógio e atualiza a cada 30 s
+    // durante o treino (item 4). Falha silenciosa quando o Health Connect
+    // não está disponível — o treino não depende disso.
+    _atualizarFc();
+    _timerFc = Timer.periodic(
+        const Duration(seconds: 30), (_) => _atualizarFc());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Tela bloqueada e volta: recalcula descanso e tempo de execução a
+    // partir dos horários de fim (item 2) e atualiza o batimento.
+    if (state == AppLifecycleState.resumed) {
+      _sincronizarDescanso();
+      _sincronizarTempo();
+      _atualizarFc();
+    }
+  }
+
+  Future<void> _atualizarFc() async {
+    if (_fcCarregando || !mounted) return;
+    _fcCarregando = true;
+    await FrequenciaCardiaca.lerUltimo();
+    _fcCarregando = false;
+    if (mounted) setState(() {});
   }
 
   /// Retoma de onde parou se o app foi fechado no meio do treino.
@@ -5837,6 +6098,9 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _timerFc?.cancel();
+    _corrida.descartar();
     _timerTempo?.cancel();
     _timer?.cancel();
     Notificacoes.cancelarDescanso();
@@ -5844,6 +6108,31 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
   }
 
   // ---------- Descanso ----------
+  //
+  // O fim do descanso é um HORÁRIO (DateTime), não uma contagem que desce:
+  // se a tela bloqueia e o app pausa, ao voltar o visor recalcula o
+  // restante a partir do horário — nunca mostra tempo que já passou.
+
+  /// Recalcula o restante a partir do horário de fim. Retorna true quando
+  /// o descanso acabou (e dispara o aviso).
+  bool _sincronizarDescanso() {
+    final fim = _fimDescanso;
+    if (fim == null || _descansoPausado) return false;
+    final restante = fim.difference(DateTime.now()).inSeconds;
+    if (restante <= 0) {
+      _timer?.cancel();
+      _fimDescanso = null;
+      HapticFeedback.heavyImpact();
+      Notificacoes.avisarFimAgora(_nomeDescanso,
+          serieAtual: _serieAtualDescanso,
+          serieTotal: _serieTotalDescanso,
+          proximoExercicio: _proximoDescanso);
+      if (mounted) setState(() => _restante = 0);
+      return true;
+    }
+    if (mounted) setState(() => _restante = restante);
+    return false;
+  }
 
   void _iniciarDescanso(int segundos, String nome,
       {int serieAtual = 0, int serieTotal = 0, String? proximo}) {
@@ -5852,9 +6141,11 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
       setState(() {
         _total = 0;
         _restante = 0;
+        _fimDescanso = null;
       });
       return;
     }
+    _fimDescanso = DateTime.now().add(Duration(seconds: segundos));
     setState(() {
       _total = segundos;
       _restante = segundos;
@@ -5871,17 +6162,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
         t.cancel();
         return;
       }
-      if (_restante <= 1) {
-        t.cancel();
-        HapticFeedback.heavyImpact();
-        Notificacoes.avisarFimAgora(_nomeDescanso,
-            serieAtual: _serieAtualDescanso,
-            serieTotal: _serieTotalDescanso,
-            proximoExercicio: _proximoDescanso);
-        setState(() => _restante = 0);
-      } else {
-        setState(() => _restante--);
-      }
+      if (_sincronizarDescanso()) t.cancel();
     });
   }
 
@@ -5895,7 +6176,9 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
           serieTotal: _serieTotalDescanso,
           proximo: _proximoDescanso);
     } else {
+      _sincronizarDescanso();
       _timer?.cancel();
+      _fimDescanso = null;
       Notificacoes.cancelarDescanso();
       setState(() => _descansoPausado = true);
     }
@@ -5903,6 +6186,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
 
   void _fecharDescanso() {
     _timer?.cancel();
+    _fimDescanso = null;
     Notificacoes.cancelarDescanso();
     if (!mounted) return;
     setState(() {
@@ -6023,10 +6307,43 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
   /// Não inicia a contagem — o aluno toca em "Iniciar".
   void _armarTempo(Exercicio ex) {
     _timerTempo?.cancel();
+    _fimTempo = null;
     _tempoEx = ex;
     _tempoTotal = duracaoTempo(ex);
     _tempoRestante = _tempoTotal;
     _tempoRodando = false;
+  }
+
+  /// Recalcula o tempo de execução a partir do horário de fim (item 2).
+  /// Retorna true quando zerou (e completa a série como tocar em
+  /// "Próxima série").
+  bool _sincronizarTempo() {
+    final fim = _fimTempo;
+    if (fim == null || !_tempoRodando) return false;
+    final restante = fim.difference(DateTime.now()).inSeconds;
+    if (restante <= 0) {
+      _timerTempo?.cancel();
+      _fimTempo = null;
+      HapticFeedback.heavyImpact();
+      final atual = _tempoEx;
+      if (mounted) {
+        setState(() {
+          _tempoRestante = 0;
+          _tempoRodando = false;
+        });
+      }
+      if (atual != null) {
+        final tt = _treino;
+        if (tt != null &&
+            _i < tt.exercicios.length &&
+            tt.exercicios[_i] == atual) {
+          _proximaSerie(atual, _i >= tt.exercicios.length - 1);
+        }
+      }
+      return true;
+    }
+    if (mounted) setState(() => _tempoRestante = restante);
+    return false;
   }
 
   /// Inicia/pausa a contagem da série atual. Ao zerar, vibra, marca a série
@@ -6036,42 +6353,28 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
     final ex = _tempoEx;
     if (ex == null || _tempoTotal <= 0) return;
     if (_tempoRodando) {
+      _sincronizarTempo();
       _timerTempo?.cancel();
+      _fimTempo = null;
       setState(() => _tempoRodando = false);
       return;
     }
     if (_total > 0) _fecharDescanso();
     setState(() => _tempoRodando = true);
+    _fimTempo = DateTime.now().add(Duration(seconds: _tempoRestante));
     _timerTempo = Timer.periodic(const Duration(seconds: 1), (t) {
       if (!mounted) {
         t.cancel();
         return;
       }
-      if (_tempoRestante <= 1) {
-        t.cancel();
-        HapticFeedback.heavyImpact();
-        final atual = _tempoEx;
-        setState(() {
-          _tempoRestante = 0;
-          _tempoRodando = false;
-        });
-        if (atual != null) {
-          final tt = _treino;
-          if (tt != null &&
-              _i < tt.exercicios.length &&
-              tt.exercicios[_i] == atual) {
-            _proximaSerie(atual, _i >= tt.exercicios.length - 1);
-          }
-        }
-      } else {
-        setState(() => _tempoRestante--);
-      }
+      if (_sincronizarTempo()) t.cancel();
     });
   }
 
   /// Volta a contagem para a duração cheia da série.
   void _reiniciarTempo() {
     _timerTempo?.cancel();
+    _fimTempo = null;
     setState(() {
       _tempoRestante = _tempoTotal;
       _tempoRodando = false;
@@ -6181,6 +6484,135 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
     );
   }
 
+  /// Cartão do GPS da corrida (item 3): distância, tempo e ritmo ao vivo,
+  /// e a rota desenhada no canvas (sem mapa, sem chave de API). O GPS só
+  /// grava com o app aberto — se a tela bloquear, a gravação pausa junto.
+  Widget _cartaoCorrida() {
+    final c = _corrida;
+    return Card(
+      color: Theme.of(context).colorScheme.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      margin: const EdgeInsets.only(top: 16),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.route, color: kVolt),
+                const SizedBox(width: 8),
+                const Text('GPS da corrida',
+                    style:
+                        TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                const Spacer(),
+                Text(c.rodando ? 'Gravando...' : 'Parado',
+                    style: TextStyle(
+                        color: c.rodando ? kVolt : Colors.white54)),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                _statCorrida(fmtMmSs(c.decorrido.inSeconds), 'tempo'),
+                _statCorrida(fmtKm(c.distanciaM), 'distância'),
+                _statCorrida(fmtRitmo(c.segundosPorKm), 'ritmo'),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Container(
+              height: 160,
+              width: double.infinity,
+              decoration: BoxDecoration(
+                color: kFundoApp,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: kBordaSutil),
+              ),
+              child: c.pontos.length < 2
+                  ? const Center(
+                      child: Text('A rota aparece aqui enquanto você corre.',
+                          style: TextStyle(color: Colors.white54)),
+                    )
+                  : CustomPaint(
+                      painter: _RotaPainter(c.pontos),
+                      child: Container(),
+                    ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: () async {
+                      if (c.rodando) {
+                        setState(() => c.parar());
+                      } else {
+                        final erro = await c.iniciar();
+                        if (erro != null && mounted) aviso(context, erro);
+                      }
+                    },
+                    icon: Icon(c.rodando ? Icons.stop : Icons.play_arrow),
+                    label: Text(c.rodando ? 'Parar GPS' : 'Iniciar GPS'),
+                  ),
+                ),
+                if (c.temDados) ...[
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _mostrarRota,
+                      icon: const Icon(Icons.map),
+                      label: const Text('Ver rota'),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _statCorrida(String valor, String rotulo) {
+    return Expanded(
+      child: Column(
+        children: [
+          Text(valor,
+              style: const TextStyle(
+                  fontSize: 18, fontWeight: FontWeight.w900, color: kVolt)),
+          const SizedBox(height: 2),
+          Text(rotulo,
+              style: const TextStyle(color: Colors.white54, fontSize: 12)),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _mostrarRota() async {
+    final c = _corrida;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: kFundoCard,
+        title: const Text('Sua rota'),
+        content: SizedBox(
+          width: double.maxFinite,
+          height: 320,
+          child: CustomPaint(
+            painter: _RotaPainter(c.pontos),
+            child: Container(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Fechar'),
+          ),
+        ],
+      ),
+    );
+  }
+
   // ---------- Registro ----------
 
   bool _temProgresso() => _feitas.values.any((v) => v > 0);
@@ -6205,6 +6637,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
       treinoId: t.id,
       treinoNome: t.dia,
       itens: itens,
+      corridaResumo: _corrida.temDados ? _corrida.resumo : null,
     ));
     t.ultimoTreino = agora;
     await appState.salvar();
@@ -6228,7 +6661,10 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
       await mostrarRecordes(context, prs);
       if (!mounted) return;
     } else {
-      aviso(context, 'Treino concluído e registrado!');
+      aviso(context,
+          _corrida.temDados
+              ? 'Treino concluído e registrado! Corrida: ${_corrida.resumo}.'
+              : 'Treino concluído e registrado!');
     }
     Navigator.pop(context);
   }
@@ -6348,11 +6784,22 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
             const SizedBox(height: 16),
             GestureDetector(
               onTap: () => mostrarImagemGrande(context, ex),
-              child: ExercicioVideo(
-                exercicio: ex,
-                altura: 240,
-                largura: double.infinity,
-                ajuste: BoxFit.contain,
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 350),
+                transitionBuilder: (filho, animacao) => FadeTransition(
+                  opacity: animacao,
+                  child: filho,
+                ),
+                child: ClipRRect(
+                  key: ValueKey(ex.nome),
+                  borderRadius: BorderRadius.circular(20),
+                  child: ExercicioVideo(
+                    exercicio: ex,
+                    altura: 280,
+                    largura: double.infinity,
+                    ajuste: BoxFit.contain,
+                  ),
+                ),
               ),
             ),
             const SizedBox(height: 16),
@@ -6380,8 +6827,18 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen> {
                       style: const TextStyle(color: Colors.white38, fontSize: 12),
                     ),
                   ),
+                const Spacer(),
+                ActionChip(
+                  avatar: const Icon(Icons.favorite,
+                      size: 16, color: Colors.redAccent),
+                  label: Text(FrequenciaCardiaca.ultimoBpm == null
+                      ? 'Batimentos —'
+                      : '${FrequenciaCardiaca.ultimoBpm} bpm'),
+                  onPressed: _atualizarFc,
+                ),
               ],
             ),
+            if (tipo == 'Corrida') _cartaoCorrida(),
             const SizedBox(height: 20),
             // Número gigante da série atual (ex.: 2/4), no acento verde-limão.
             Row(
@@ -6955,9 +7412,8 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     final r = await FilePicker.platform.pickFiles(
       type: FileType.custom,
-      allowedExtensions: appState.provedor == 'groq'
-          ? ['jpg', 'jpeg', 'png', 'webp']
-          : ['pdf', 'jpg', 'jpeg', 'png', 'webp'],
+      // A Groq lê só imagens — PDF não entra (item 6: Gemini removido).
+      allowedExtensions: const ['jpg', 'jpeg', 'png', 'webp'],
       withData: true,
     );
     if (r == null || r.files.isEmpty) return null;
@@ -7134,9 +7590,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           ListTile(
             leading: const Icon(Icons.picture_as_pdf, color: kVolt),
-            title: Text(appState.provedor == 'groq'
-                ? 'Carregar imagem'
-                : 'Carregar PDF / imagem'),
+            title: const Text('Carregar imagem'),
             onTap: () {
               Navigator.pop(context);
               _importar('file');
@@ -7329,6 +7783,17 @@ class _HomeScreenState extends State<HomeScreen> {
                 '${prog?.nome ?? ''} • ${dia.exercicios.length} exercícios',
                 style: const TextStyle(color: Colors.white70)),
             const SizedBox(height: 12),
+            if (dia.exercicios.isNotEmpty)
+              ClipRRect(
+                borderRadius: BorderRadius.circular(16),
+                child: ExercicioVideo(
+                  exercicio: dia.exercicios.first,
+                  altura: 140,
+                  largura: double.infinity,
+                  ajuste: BoxFit.cover,
+                ),
+              ),
+            const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
@@ -7383,6 +7848,100 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  /// Recomendação do catálogo (item 8) na Home: o melhor programa para o
+  /// perfil do aluno, com o motivo. Toque leva ao catálogo.
+  Widget _cartaoRecomendado() {
+    final recs = programasRecomendados();
+    if (recs.isEmpty) return const SizedBox.shrink();
+    final top = recs.first;
+    final p = top.programa;
+    return Card(
+      color: kFundoCard,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: const BorderSide(color: kVolt, width: 1.5),
+      ),
+      margin: const EdgeInsets.only(bottom: 16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(20),
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const CatalogoScreen()),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Row(
+                children: [
+                  Icon(Icons.star, color: kVolt),
+                  SizedBox(width: 6),
+                  Text('Recomendado pra você',
+                      style: TextStyle(
+                          color: kVolt, fontWeight: FontWeight.bold)),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(p.nome,
+                  style: const TextStyle(
+                      fontSize: 18, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 4),
+              Text(
+                top.motivos.isEmpty
+                    ? '${p.diasPorSemana} dias/semana • ~${p.duracaoMin} min por treino • ${p.nivel}'
+                    : top.motivos.join(' • '),
+                style: const TextStyle(color: Colors.white70),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Faixa da biblioteca (item 1): os grupos de exercícios com a contagem,
+  /// para o app parecer cheio — são 177 exercícios. Toque leva à biblioteca.
+  Widget _faixaBiblioteca() {
+    final total =
+        kBiblioteca.values.fold<int>(0, (t, l) => t + l.length);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Text('Biblioteca',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const Spacer(),
+            Text(
+                '$total exercícios • ${kCatalogoTreinos.length} treinos prontos',
+                style: const TextStyle(color: Colors.white54, fontSize: 12)),
+          ],
+        ),
+        const SizedBox(height: 8),
+        SizedBox(
+          height: 40,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            children: kBiblioteca.entries.map<Widget>((e) {
+              return Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: ActionChip(
+                  label: Text('${e.key} • ${e.value.length}'),
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => const BibliotecaScreen()),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+        ),
+      ],
     );
   }
 
@@ -7546,6 +8105,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     _cartaoHoje(),
                     const SizedBox(height: 12),
                     _linhaEstatisticas(),
+                    const SizedBox(height: 16),
+                    _cartaoRecomendado(),
+                    _faixaBiblioteca(),
                     const SizedBox(height: 16),
                     const Text('Meus treinos',
                         style: TextStyle(
@@ -8073,6 +8635,172 @@ class _CatalogoScreenState extends State<CatalogoScreen> {
     }).toList();
   }
 
+  Future<void> _mudarDias(int delta) async {
+    final novo = (appState.diasDesejados + delta).clamp(1, 7);
+    await appState.salvarRecomendacao(novo, appState.minutosDesejados);
+    setState(() {});
+  }
+
+  Future<void> _mudarMinutos(int minutos) async {
+    await appState.salvarRecomendacao(appState.diasDesejados, minutos);
+    setState(() {});
+  }
+
+  /// Recomendação do catálogo (item 8): o programa com melhor
+  /// compatibilidade com o perfil, com o motivo, e as próximas opções.
+  Widget _secaoRecomendado() {
+    final recs = programasRecomendados();
+    final perfilPreenchido = appState.perfil.objetivo.isNotEmpty ||
+        appState.perfil.nivel.isNotEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text('Recomendado pra você',
+            style: TextStyle(
+                fontSize: 18, fontWeight: FontWeight.bold, color: kVolt)),
+        const SizedBox(height: 8),
+        if (!perfilPreenchido)
+          Card(
+            color: kFundoCard,
+            margin: EdgeInsets.zero,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Preencha seu perfil (objetivo e nível) para receber uma recomendação sob medida — sem IA, só compatibilidade.',
+                    style: TextStyle(color: Colors.white70),
+                  ),
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                            builder: (_) => const PerfilScreen())),
+                    icon: const Icon(Icons.person),
+                    label: const Text('Preencher perfil'),
+                  ),
+                ],
+              ),
+            ),
+          )
+        else if (recs.isEmpty)
+          const Text(
+            'Nenhum treino pronto combina com seu equipamento marcado.',
+            style: TextStyle(color: Colors.white54),
+          )
+        else ...[
+          _cartaoRecomendado(recs.first),
+          if (recs.length > 1) ...[
+            const SizedBox(height: 12),
+            const Text('Outras opções',
+                style:
+                    TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            ...recs.skip(1).take(2).map<Widget>(
+                (r) => _cartaoProgramaPronto(r.programa)),
+          ],
+        ],
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            const Text('Dias por semana:',
+                style: TextStyle(fontWeight: FontWeight.bold)),
+            IconButton(
+              onPressed: appState.diasDesejados > 1 ? () => _mudarDias(-1) : null,
+              icon: const Icon(Icons.remove),
+              tooltip: 'Menos um dia',
+            ),
+            Text('${appState.diasDesejados}',
+                style: const TextStyle(
+                    fontSize: 20, fontWeight: FontWeight.w900, color: kVolt)),
+            IconButton(
+              onPressed: appState.diasDesejados < 7 ? () => _mudarDias(1) : null,
+              icon: const Icon(Icons.add),
+              tooltip: 'Mais um dia',
+            ),
+            const Spacer(),
+            const Text('Minutos:',
+                style: TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(width: 8),
+            DropdownButton<int>(
+              value: appState.minutosDesejados,
+              dropdownColor: kFundoCard,
+              items: [30, 45, 60, 90]
+                  .map((m) => DropdownMenuItem(value: m, child: Text('$m')))
+                  .toList(),
+              onChanged: (v) {
+                if (v != null) _mudarMinutos(v);
+              },
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _cartaoRecomendado(PontuacaoPrograma r) {
+    final p = r.programa;
+    return Card(
+      color: kFundoCard,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: kVolt, width: 1.5),
+      ),
+      margin: EdgeInsets.zero,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(
+              builder: (_) => CatalogoDetalheScreen(programa: p)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Row(
+                children: [
+                  Icon(Icons.star, color: kVolt),
+                  SizedBox(width: 6),
+                  Text('Melhor compatibilidade',
+                      style: TextStyle(
+                          color: kVolt, fontWeight: FontWeight.bold)),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(p.nome,
+                  style: const TextStyle(
+                      fontSize: 20, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 4),
+              Text(p.descricao,
+                  style: const TextStyle(color: Colors.white70)),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: r.motivos
+                    .map<Widget>((m) => Chip(
+                          label: Text(m,
+                              style: const TextStyle(fontSize: 12)),
+                          visualDensity: VisualDensity.compact,
+                        ))
+                    .toList(),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '${p.diasPorSemana} dias/semana • ~${p.duracaoMin} min por treino • ${p.nivel}',
+                style: const TextStyle(color: Colors.white70),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _cartaoProgramaPronto(ProgramaPronto p) {
     final diasTxt = p.diasPorSemana == 1 ? 'dia' : 'dias';
     return Card(
@@ -8158,6 +8886,8 @@ class _CatalogoScreenState extends State<CatalogoScreen> {
             'Programas prontos para usar, sem IA e sem internet. Escolha um, revise os dias e toque em "Usar este treino" — uma cópia vai para Meus Treinos e você edita à vontade.',
             style: TextStyle(color: Colors.white54),
           ),
+          const SizedBox(height: 16),
+          _secaoRecomendado(),
           const SizedBox(height: 16),
           _filtro('Objetivo',
               ['Todos', 'Hipertrofia', 'Força', 'Resistência', 'Emagrecimento'],
@@ -9172,9 +9902,16 @@ class WorkoutApp extends StatelessWidget {
           color: Color(0xFF171B1E),
           elevation: 0,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.all(Radius.circular(16)),
+            borderRadius: BorderRadius.all(Radius.circular(20)),
             side: BorderSide(color: kBordaSutil),
           ),
+        ),
+        // Transições mais suaves entre telas (item 1 — fluidez).
+        pageTransitionsTheme: const PageTransitionsTheme(
+          builders: {
+            TargetPlatform.android: FadeUpwardsPageTransitionsBuilder(),
+            TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+          },
         ),
         dialogTheme: const DialogThemeData(
           backgroundColor: Color(0xFF171B1E),
