@@ -169,9 +169,9 @@ class FrequenciaCardiaca {
       }
       final agora = DateTime.now();
       final pontos = await _health.getHealthDataFromTypes(
-        agora.subtract(const Duration(minutes: 30)),
-        agora,
-        [HealthDataType.HEART_RATE],
+        types: [HealthDataType.HEART_RATE],
+        startTime: agora.subtract(const Duration(minutes: 30)),
+        endTime: agora,
       );
       HealthDataPoint? recente;
       for (final p in pontos) {
