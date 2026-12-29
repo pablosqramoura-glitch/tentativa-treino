@@ -27,6 +27,16 @@ jobs:
           cp -r scaffold/android ./android
           rm -rf scaffold
 
+      - name: Assinar com keystore fixa (v2.5.9)
+        run: |
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > android/app/upload-keystore.jks
+          cat > android/key.properties << 'EOF'
+          storePassword=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          keyPassword=${{ secrets.ANDROID_KEY_PASSWORD }}
+          keyAlias=${{ secrets.ANDROID_KEY_ALIAS }}
+          storeFile=upload-keystore.jks
+          EOF
+
       - name: Regras R8 para o ML Kit (OCR)
         run: |
           cat > android/app/proguard-rules.pro << 'EOF'
@@ -45,6 +55,37 @@ jobs:
           sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' android/app/src/main/AndroidManifest.xml
           sed -i 's#android:label="treino_ai"#android:label="Treino AI"#' android/app/src/main/AndroidManifest.xml
           sed -i 's#<application#<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <uses-permission android:name="android.permission.VIBRATE"/>\n    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>\n    <application#' android/app/src/main/AndroidManifest.xml
+
+      - name: Permissoes de GPS e Health Connect (v2.5.9)
+        run: |
+          python3 - << 'PY'
+          import re
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p).read()
+          # Permissões de localização e batimento + queries do Health Connect
+          s = s.replace('<application', '''<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+          <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+          <uses-permission android:name="android.permission.health.READ_HEART_RATE"/>
+          <queries>
+              <package android:name="com.google.android.apps.healthdata" />
+              <intent>
+                  <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />
+              </intent>
+          </queries>
+          <application''', 1)
+          # Filtro de rationale na MainActivity (depois do filtro LAUNCHER)
+          s = re.sub(r'(<category android:name="android.intent.category.LAUNCHER"/>\s*</intent-filter>)', r'\1\n            <intent-filter>\n                <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />\n            </intent-filter>', s, count=1)
+          # Activity-alias do Health Connect (antes de </application>)
+          s = s.replace('</application>', '''<activity-alias android:name="ViewPermissionUsageActivity" android:exported="true" android:targetActivity=".MainActivity" android:permission="android.permission.START_VIEW_PERMISSION_USAGE">
+              <intent-filter>
+                  <action android:name="android.intent.action.VIEW_PERMISSION_USAGE" />
+                  <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
+              </intent-filter>
+          </activity-alias>
+          </application>''', 1)
+          open(p, 'w').write(s)
+          PY
+          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 26/' android/app/build.gradle.kts
 
       - name: Codigo nativo do aviso de descanso
         run: |
@@ -65,12 +106,12 @@ jobs:
           import android.net.Uri
           import android.os.Build
           import android.provider.Settings
-          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.android.FlutterFragmentActivity
           import io.flutter.embedding.engine.FlutterEngine
           import io.flutter.plugin.common.MethodChannel
 
           @android.annotation.SuppressLint("NewApi")
-          class MainActivity : FlutterActivity() {
+          class MainActivity : FlutterFragmentActivity() {
 
               override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
                   super.configureFlutterEngine(flutterEngine)
@@ -87,13 +128,15 @@ jobs:
                                       val titulo = call.argument<String>("titulo") ?: "Descanso acabou!"
                                       val corpo = call.argument<String>("corpo") ?: ""
                                       val teste = call.argument<Boolean>("teste") ?: false
-                                      result.success(agendar(segundos, titulo, corpo, teste))
+                                      val alarme = call.argument<Boolean>("alarme") ?: false
+                                      result.success(agendar(segundos, titulo, corpo, teste, alarme))
                                   }
                                   "notificarAgora" -> {
                                       val titulo = call.argument<String>("titulo") ?: "Descanso acabou!"
                                       val corpo = call.argument<String>("corpo") ?: ""
                                       val teste = call.argument<Boolean>("teste") ?: false
-                                      Avisos.mostrar(this, if (teste) 1003 else 1001, titulo, corpo)
+                                      val alarme = call.argument<Boolean>("alarme") ?: false
+                                      Avisos.mostrar(this, if (teste) 1003 else 1001, titulo, corpo, alarme)
                                       result.success(true)
                                   }
                                   "cancelar" -> {
@@ -120,24 +163,25 @@ jobs:
                       }
               }
 
-              private fun pendente(id: Int, titulo: String, corpo: String): PendingIntent {
+              private fun pendente(id: Int, titulo: String, corpo: String, alarme: Boolean = false): PendingIntent {
                   val intent = Intent(this, RestAlarmReceiver::class.java)
                   intent.action = "treinoai.alarme." + id
                   intent.putExtra("id", id)
                   intent.putExtra("titulo", titulo)
                   intent.putExtra("corpo", corpo)
+                  intent.putExtra("alarme", alarme)
                   return PendingIntent.getBroadcast(
                       this, id, intent,
                       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                   )
               }
 
-              private fun agendar(segundos: Int, titulo: String, corpo: String, teste: Boolean): Boolean {
+              private fun agendar(segundos: Int, titulo: String, corpo: String, teste: Boolean, alarme: Boolean = false): Boolean {
                   if (segundos <= 0) return false
                   val id = if (teste) 1002 else 1001
                   val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
                   val quando = System.currentTimeMillis() + segundos * 1000L
-                  val pi = pendente(id, titulo, corpo)
+                  val pi = pendente(id, titulo, corpo, alarme)
                   Avisos.garantirCanal(this)
                   var modo = "exato"
                   if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms()) {
@@ -268,7 +312,8 @@ jobs:
                       val id = intent.getIntExtra("id", 1001)
                       val titulo = intent.getStringExtra("titulo") ?: "Descanso acabou!"
                       val corpo = intent.getStringExtra("corpo") ?: ""
-                      Avisos.mostrar(context, id, titulo, corpo)
+                      val alarme = intent.getBooleanExtra("alarme", false)
+                      Avisos.mostrar(context, id, titulo, corpo, alarme)
                       Avisos.registrar(context, "disparo", "disparou às " + hora + " e enviou o aviso")
                   } catch (e: Exception) {
                       Avisos.registrar(context, "disparo", "disparou às " + hora + " mas falhou: " + e.toString())
@@ -290,6 +335,30 @@ jobs:
           @android.annotation.SuppressLint("NewApi")
           object Avisos {
               const val CANAL = "descanso_v2"
+              const val CANAL_ALARME = "descanso_alarme"
+
+              // Padrão de vibração do alarme: ~60 s (1000 ms vibrando,
+              // 500 ms parado, repetido). O Android não vibra "para sempre"
+              // por notificação — o aviso fica na tela até ser dispensado
+              // (Pausar ou Abrir treino).
+              fun padraoAlarme(): LongArray = LongArray(81) { i ->
+                  when (i) {
+                      0 -> 0L
+                      else -> if (i % 2 == 1) 1000L else 500L
+                  }
+              }
+
+              fun garantirCanalAlarme(context: Context) {
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                      val canal = NotificationChannel(CANAL_ALARME, "Fim do descanso (alarme)", NotificationManager.IMPORTANCE_HIGH)
+                      canal.description = "Vibra como um alarme quando o descanso acaba (sem som)"
+                      canal.setSound(null, null)
+                      canal.enableVibration(true)
+                      canal.vibrationPattern = padraoAlarme()
+                      nm.createNotificationChannel(canal)
+                  }
+              }
 
               fun agora(): String {
                   return java.text.SimpleDateFormat("dd/MM HH:mm:ss", java.util.Locale.getDefault())
@@ -317,11 +386,12 @@ jobs:
                   }
               }
 
-              fun mostrar(context: Context, id: Int, titulo: String, corpo: String) {
-                  garantirCanal(context)
+              fun mostrar(context: Context, id: Int, titulo: String, corpo: String, alarme: Boolean = false) {
+                  if (alarme) garantirCanalAlarme(context) else garantirCanal(context)
                   val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                  val canalId = if (alarme) CANAL_ALARME else CANAL
                   val b = if (Build.VERSION.SDK_INT >= 26) {
-                      Notification.Builder(context, CANAL)
+                      Notification.Builder(context, canalId)
                   } else {
                       Notification.Builder(context)
                   }
@@ -330,10 +400,10 @@ jobs:
                   b.setContentText(corpo)
                   b.setAutoCancel(true)
                   b.setOnlyAlertOnce(true)
-                  b.setCategory(Notification.CATEGORY_REMINDER)
+                  b.setCategory(if (alarme) Notification.CATEGORY_ALARM else Notification.CATEGORY_REMINDER)
                   if (Build.VERSION.SDK_INT < 26) {
                       b.setPriority(Notification.PRIORITY_HIGH)
-                      b.setVibrate(longArrayOf(0, 600, 200, 600, 200, 600))
+                      b.setVibrate(if (alarme) padraoAlarme() else longArrayOf(0, 600, 200, 600, 200, 600))
                   }
                   // Ação "Pausar": aparece no celular e no relógio (Watch) e
                   // cancela o aviso sem abrir o app.
