@@ -9907,7 +9907,7 @@ class WorkoutApp extends StatelessWidget {
           ),
         ),
         // Transições mais suaves entre telas (item 1 — fluidez).
-        pageTransitionsTheme: const PageTransitionsTheme(
+        pageTransitionsTheme: PageTransitionsTheme(
           builders: {
             TargetPlatform.android: FadeUpwardsPageTransitionsBuilder(),
             TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
