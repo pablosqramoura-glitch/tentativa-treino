@@ -22,15 +22,15 @@ import 'catalogo_treinos.dart';
 String novoId() => DateTime.now().microsecondsSinceEpoch.toString();
 
 /// Versão do app (manter igual à do pubspec.yaml). Vai no backup em arquivo.
-const String kVersaoApp = '2.5.9';
+const String kVersaoApp = '2.6.0';
 
-/// Identidade visual (redesign 2.5.5): fundo quase preto, cartões grafite e
-/// UM único acento verde-limão. Para ajustar o visual, mexa só aqui e no
-/// ThemeData do WorkoutApp — o resto do app usa estas constantes.
-const Color kVolt = Color(0xFFC6F135); // verde-limão — o acento único
+/// Identidade visual (Âmbar Forja 2.6.0): fundo quase preto quente, cartões
+/// marrom escuro e UM único acento âmbar-laranja. Para ajustar o visual,
+/// mexa só aqui e no ThemeData do WorkoutApp — o resto do app usa estas constantes.
+const Color kAmbar = Color(0xFFFF9F37); // âmbar forja — o acento único
 const Color kAmbarDescanso = Color(0xFFFFB224); // timer de descanso
-const Color kFundoApp = Color(0xFF0C0E10); // fundo das telas
-const Color kBordaSutil = Color(0xFF262B2E); // borda sutil dos cartões
+const Color kFundoApp = Color(0xFF141210); // fundo das telas
+const Color kBordaSutil = Color(0xFF2E2620); // borda sutil dos cartões
 
 int paraInt(dynamic v, int padrao) {
   if (v is num) return v.toInt();
@@ -331,14 +331,14 @@ class _RotaPainter extends CustomPainter {
     canvas.drawPath(
       caminho,
       Paint()
-        ..color = kVolt
+        ..color = kAmbar
         ..style = PaintingStyle.stroke
         ..strokeWidth = 3
         ..strokeCap = StrokeCap.round
         ..strokeJoin = StrokeJoin.round,
     );
-    // Início (verde-limão) e fim (âmbar).
-    canvas.drawCircle(para(pontos.first), 6, Paint()..color = kVolt);
+    // Início (âmbar forja) e fim (âmbar).
+    canvas.drawCircle(para(pontos.first), 6, Paint()..color = kAmbar);
     canvas.drawCircle(para(pontos.last), 6, Paint()..color = kAmbarDescanso);
   }
 
@@ -2460,7 +2460,7 @@ class _ExercicioImagemState extends State<ExercicioImagem> {
   }
 
   Widget _placeholder() => Container(
-        color: const Color(0xFF23282B),
+        color: const Color(0xFF2A221E),
         alignment: Alignment.center,
         child: const Icon(Icons.fitness_center, color: Colors.white24, size: 28),
       );
@@ -3111,7 +3111,7 @@ ${_listaBiblioteca()}
   }
 }
 
-const Color kFundoCard = Color(0xFF171B1E);
+const Color kFundoCard = Color(0xFF211D1C);
 
 /// Animação de entrada (fade + deslize) para cards, com stagger simples por índice.
 Widget entradaAnimada({required int indice, required Widget filho}) {
@@ -3674,7 +3674,7 @@ class _PreviaOcrScreenState extends State<PreviaOcrScreen> {
                       ),
                       IconButton(
                         icon: const Icon(Icons.swap_horiz,
-                            color: kVolt, size: 20),
+                            color: kAmbar, size: 20),
                         tooltip: 'Trocar exercício',
                         visualDensity: VisualDensity.compact,
                         onPressed: () => _trocarNaPrevia(t, e),
@@ -3713,7 +3713,7 @@ class _PreviaOcrScreenState extends State<PreviaOcrScreen> {
       appBar: AppBar(
         title: const Text(
           'Revisar planilha lida',
-          style: TextStyle(fontWeight: FontWeight.bold, color: kVolt),
+          style: TextStyle(fontWeight: FontWeight.bold, color: kAmbar),
         ),
       ),
       body: ListView(
@@ -3726,7 +3726,7 @@ class _PreviaOcrScreenState extends State<PreviaOcrScreen> {
           if (_naoReconhecidas.isNotEmpty) ...[
             const SizedBox(height: 12),
             Card(
-              color: const Color(0xFF3A2E00),
+              color: const Color(0xFF33230A),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(16)),
               child: Padding(
@@ -3937,9 +3937,9 @@ Widget bolinhaSerie(int i, bool feita, VoidCallback onTap, {double tamanho = 42}
       alignment: Alignment.center,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: feita ? kVolt : Colors.transparent,
+        color: feita ? kAmbar : Colors.transparent,
         border: Border.all(
-            color: feita ? kVolt : Colors.white38, width: 2),
+            color: feita ? kAmbar : Colors.white38, width: 2),
       ),
       child: feita
           ? Icon(Icons.check, color: Colors.black, size: tamanho * 0.52)
@@ -4024,7 +4024,7 @@ class BarraDescanso extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
       decoration: const BoxDecoration(
         color: kFundoCard,
-        border: Border(top: BorderSide(color: kVolt, width: 2)),
+        border: Border(top: BorderSide(color: kAmbar, width: 2)),
       ),
       child: comSafeArea ? SafeArea(top: false, child: conteudo) : conteudo,
     );
@@ -4228,7 +4228,7 @@ class _CorpoPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final sx = size.width / 100;
     final sy = size.height / 220;
-    final base = Paint()..color = const Color(0xFF1E2225);
+    final base = Paint()..color = const Color(0xFF241E19);
 
     RRect caixa(double x, double y, double w, double h, double r) =>
         RRect.fromRectAndRadius(
@@ -4248,26 +4248,26 @@ class _CorpoPainter extends CustomPainter {
     for (final r in regioes) {
       final ativo = selecionados.contains(r.grupo);
       final corAtiva = Color.lerp(
-          kVolt, Colors.white, ativo ? pulso * 0.35 : 0)!;
+          kAmbar, Colors.white, ativo ? pulso * 0.35 : 0)!;
       canvas.drawPath(
           r.path,
           Paint()
-            ..color = ativo ? corAtiva : const Color(0xFF3A3F42));
+            ..color = ativo ? corAtiva : const Color(0xFF3D322A));
       canvas.drawPath(
         r.path,
         Paint()
           ..style = PaintingStyle.stroke
           ..strokeWidth = ativo ? 1.2 + pulso * 2.0 : 1.2
-          ..color = ativo ? Colors.white : const Color(0xFF1A1A1A),
+          ..color = ativo ? Colors.white : const Color(0xFF201A15),
       );
-      // Brilho do pulso: contorno verde-limão que "respira" sobre o músculo ativo.
+      // Brilho do pulso: contorno âmbar forja que "respira" sobre o músculo ativo.
       if (ativo) {
         canvas.drawPath(
           r.path,
           Paint()
             ..style = PaintingStyle.stroke
             ..strokeWidth = 1.0 + pulso * 3.0
-            ..color = kVolt.withValues(alpha: 0.25 + pulso * 0.45),
+            ..color = kAmbar.withValues(alpha: 0.25 + pulso * 0.45),
         );
       }
       if (tocado == r.grupo) {
@@ -4400,7 +4400,7 @@ class SeletorCorpo extends StatelessWidget {
               label: Text(g),
               selected: ativo,
               onSelected: (_) => aoTocar(g),
-              selectedColor: kVolt,
+              selectedColor: kAmbar,
               checkmarkColor: Colors.black,
               labelStyle: TextStyle(color: ativo ? Colors.black : Colors.white),
             );
@@ -4558,7 +4558,7 @@ class _PerfilScreenState extends State<PerfilScreen> {
                 label: Text(imcTxt,
                     style: const TextStyle(
                         color: Colors.black, fontWeight: FontWeight.bold)),
-                backgroundColor: kVolt,
+                backgroundColor: kAmbar,
               ),
             ),
           _chips('Sexo', ['Feminino', 'Masculino', 'Outro'], _sexo,
@@ -4817,11 +4817,11 @@ class _ConfigScreenState extends State<ConfigScreen> {
               style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
-                  color: kVolt)),
+                  color: kAmbar)),
           const SizedBox(height: 12),
           const ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: Icon(Icons.lock, color: kVolt),
+            leading: Icon(Icons.lock, color: kAmbar),
             title: Text('Groq — chave já está no app'),
             subtitle: Text(
               'A chave vem embutida no app e não precisa ser digitada. A Groq lê só imagens: foto ou JPG/PNG, não PDF.',
@@ -4845,7 +4845,7 @@ class _ConfigScreenState extends State<ConfigScreen> {
               style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
-                  color: kVolt)),
+                  color: kAmbar)),
           const SizedBox(height: 4),
           const Text(
             'Quando o descanso acaba, o relógio vibra como um alarme (só vibração, sem som) até você dispensar. Em Ajustes do Android, deixe a bateria do Treino AI como "Sem restrições" para o aviso não atrasar, e no app do relógio (Galaxy Wearable) deixe as notificações do Treino AI ligadas.',
@@ -4970,7 +4970,7 @@ class _ConfigScreenState extends State<ConfigScreen> {
               style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
-                  color: kVolt)),
+                  color: kAmbar)),
           const SizedBox(height: 4),
           const Text(
             'Seus dados ficam só neste aparelho. Guarde um backup para não perder ao trocar de celular ou reinstalar o app.',
@@ -5126,7 +5126,7 @@ class _BibliotecaScreenState extends State<BibliotecaScreen> {
               style: const TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
-                  color: kVolt)),
+                  color: kAmbar)),
         ));
         for (final e in kBiblioteca[g] ?? const <ExBib>[]) {
           itens.add(ListTile(
@@ -5140,7 +5140,7 @@ class _BibliotecaScreenState extends State<BibliotecaScreen> {
     } else {
       final texto = _filtro.trim();
       itens.add(ListTile(
-        leading: const Icon(Icons.edit, color: kVolt),
+        leading: const Icon(Icons.edit, color: kAmbar),
         title: Text('Usar "$texto" como nome'),
         onTap: () => Navigator.pop(context, ExBib(texto, '')),
       ));
@@ -5464,7 +5464,7 @@ class _TreinoScreenState extends State<TreinoScreen>
               decoration: InputDecoration(
                 labelText: 'Nome',
                 suffixIcon: IconButton(
-                  icon: const Icon(Icons.menu_book, color: kVolt),
+                  icon: const Icon(Icons.menu_book, color: kAmbar),
                   tooltip: 'Biblioteca de exercícios',
                   onPressed: () async {
                     final r = await escolherDaBiblioteca(context);
@@ -5734,7 +5734,7 @@ class _TreinoScreenState extends State<TreinoScreen>
                   Text(s.nome, style: const TextStyle(fontWeight: FontWeight.bold)),
                   if (partes.isNotEmpty)
                     Text(partes.join(' • '),
-                        style: const TextStyle(color: kVolt)),
+                        style: const TextStyle(color: kAmbar)),
                   if (s.motivo.isNotEmpty)
                     Text(s.motivo, style: const TextStyle(color: Colors.white60)),
                 ],
@@ -5871,7 +5871,7 @@ class _TreinoScreenState extends State<TreinoScreen>
             title: Text(t.dia),
             actions: [
               IconButton(
-                icon: const Icon(Icons.auto_awesome, color: kVolt),
+                icon: const Icon(Icons.auto_awesome, color: kAmbar),
                 tooltip: 'Sugerir progressão (IA)',
                 onPressed: () => _sugerir(t),
               ),
@@ -5949,7 +5949,7 @@ class _TreinoScreenState extends State<TreinoScreen>
             ],
           ),
           floatingActionButton: FloatingActionButton(
-            backgroundColor: kVolt,
+            backgroundColor: kAmbar,
             onPressed: () => _novoExercicio(t),
             child: const Icon(Icons.add, color: Colors.black),
           ),
@@ -6411,7 +6411,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen>
           children: [
             Row(
               children: [
-                const Icon(Icons.timer_outlined, color: kVolt),
+                const Icon(Icons.timer_outlined, color: kAmbar),
                 const SizedBox(width: 8),
                 const Text('Tempo da série',
                     style:
@@ -6428,14 +6428,14 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen>
                 style: const TextStyle(
                     fontSize: 64,
                     fontWeight: FontWeight.w900,
-                    color: kVolt,
+                    color: kAmbar,
                     height: 1.1),
               ),
             ),
             const SizedBox(height: 10),
             LinearProgressIndicator(
               value: total == 0 ? 0 : restante / total,
-              color: kVolt,
+              color: kAmbar,
               backgroundColor: kBordaSutil,
               minHeight: 6,
               borderRadius: BorderRadius.circular(3),
@@ -6501,7 +6501,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen>
           children: [
             Row(
               children: [
-                const Icon(Icons.route, color: kVolt),
+                const Icon(Icons.route, color: kAmbar),
                 const SizedBox(width: 8),
                 const Text('GPS da corrida',
                     style:
@@ -6509,7 +6509,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen>
                 const Spacer(),
                 Text(c.rodando ? 'Gravando...' : 'Parado',
                     style: TextStyle(
-                        color: c.rodando ? kVolt : Colors.white54)),
+                        color: c.rodando ? kAmbar : Colors.white54)),
               ],
             ),
             const SizedBox(height: 12),
@@ -6580,7 +6580,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen>
         children: [
           Text(valor,
               style: const TextStyle(
-                  fontSize: 18, fontWeight: FontWeight.w900, color: kVolt)),
+                  fontSize: 18, fontWeight: FontWeight.w900, color: kAmbar)),
           const SizedBox(height: 2),
           Text(rotulo,
               style: const TextStyle(color: Colors.white54, fontSize: 12)),
@@ -6841,7 +6841,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen>
             ),
             if (tipo == 'Corrida') _cartaoCorrida(),
             const SizedBox(height: 20),
-            // Número gigante da série atual (ex.: 2/4), no acento verde-limão.
+            // Número gigante da série atual (ex.: 2/4), no acento âmbar forja.
             Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
@@ -6849,7 +6849,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen>
                     style: const TextStyle(
                         fontSize: 56,
                         fontWeight: FontWeight.w900,
-                        color: kVolt,
+                        color: kAmbar,
                         height: 1)),
                 const SizedBox(width: 8),
                 const Padding(
@@ -6875,7 +6875,7 @@ class _ModoTreinoScreenState extends State<ModoTreinoScreen>
                   ? 'Exercício concluído! Toque em "${ultimo ? 'Finalizar' : 'Próximo exercício'}" para continuar.'
                   : 'Série ${feitas + 1} de ${ex.series}: ao terminar, toque em "Próxima série" para iniciar o descanso.',
               style: TextStyle(
-                  color: concluido ? kVolt : Colors.white38),
+                  color: concluido ? kAmbar : Colors.white38),
             ),
             if (ehExercicioDeTempo(ex) && tipo != 'Corrida' && !concluido)
               _cartaoTempoExecucao(ex),
@@ -7016,7 +7016,7 @@ class _TrocarExercicioScreenState extends State<TrocarExercicioScreen> {
         .where((e) => exercicioCompativel(e.nome, e.en, appState.equipamentos))
         .toList();
     const titulo = TextStyle(
-        fontSize: 16, fontWeight: FontWeight.bold, color: kVolt);
+        fontSize: 16, fontWeight: FontWeight.bold, color: kAmbar);
 
     return Scaffold(
       appBar: AppBar(
@@ -7039,7 +7039,7 @@ class _TrocarExercicioScreenState extends State<TrocarExercicioScreen> {
               padding: const EdgeInsets.only(bottom: 8),
               child: Text(
                 'Filtrando pelos seus equipamentos: ${appState.equipamentos.join(', ')}',
-                style: const TextStyle(color: kVolt, fontSize: 12),
+                style: const TextStyle(color: kAmbar, fontSize: 12),
               ),
             ),
           SwitchListTile(
@@ -7070,7 +7070,7 @@ class _TrocarExercicioScreenState extends State<TrocarExercicioScreen> {
                 title: Text(e.nome),
                 subtitle: Text('${e.series} × ${e.repeticoes}',
                     style: const TextStyle(color: Colors.white38, fontSize: 12)),
-                trailing: const Icon(Icons.swap_horiz, color: kVolt),
+                trailing: const Icon(Icons.swap_horiz, color: kAmbar),
                 onTap: () => Navigator.pop(context, e),
               )),
           const Divider(height: 24),
@@ -7241,13 +7241,13 @@ class _ProgramaScreenState extends State<ProgramaScreen> {
                                 color: Colors.black,
                                 fontSize: 11,
                                 fontWeight: FontWeight.bold)),
-                        backgroundColor: kVolt,
+                        backgroundColor: kAmbar,
                         visualDensity: VisualDensity.compact,
                       ),
                     ),
                   IconButton(
                     icon: const Icon(Icons.play_circle_fill,
-                        color: kVolt, size: 30),
+                        color: kAmbar, size: 30),
                     tooltip: 'Iniciar treino',
                     onPressed: () => _iniciar(t),
                   ),
@@ -7281,7 +7281,7 @@ class _ProgramaScreenState extends State<ProgramaScreen> {
                               style: const TextStyle(
                                   color: Colors.black, fontWeight: FontWeight.bold),
                             ),
-                            backgroundColor: kVolt,
+                            backgroundColor: kAmbar,
                             visualDensity: VisualDensity.compact,
                           ))
                       .toList(),
@@ -7293,7 +7293,7 @@ class _ProgramaScreenState extends State<ProgramaScreen> {
                 const Padding(
                   padding: EdgeInsets.only(top: 6),
                   child: Text('Versão sem equipamentos ativa',
-                      style: TextStyle(color: kVolt, fontSize: 12)),
+                      style: TextStyle(color: kAmbar, fontSize: 12)),
                 ),
             ],
           ),
@@ -7352,7 +7352,7 @@ class _ProgramaScreenState extends State<ProgramaScreen> {
                       .toList(),
                 ),
           floatingActionButton: FloatingActionButton.extended(
-            backgroundColor: kVolt,
+            backgroundColor: kAmbar,
             icon: const Icon(Icons.add, color: Colors.black),
             label: const Text(
               'Adicionar dia',
@@ -7582,7 +7582,7 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (context) => Wrap(
         children: [
           ListTile(
-            leading: const Icon(Icons.camera_alt, color: kVolt),
+            leading: const Icon(Icons.camera_alt, color: kAmbar),
             title: const Text('Tirar foto da planilha'),
             onTap: () {
               Navigator.pop(context);
@@ -7590,7 +7590,7 @@ class _HomeScreenState extends State<HomeScreen> {
             },
           ),
           ListTile(
-            leading: const Icon(Icons.picture_as_pdf, color: kVolt),
+            leading: const Icon(Icons.picture_as_pdf, color: kAmbar),
             title: const Text('Carregar imagem'),
             onTap: () {
               Navigator.pop(context);
@@ -7598,7 +7598,7 @@ class _HomeScreenState extends State<HomeScreen> {
             },
           ),
           ListTile(
-            leading: const Icon(Icons.document_scanner, color: kVolt),
+            leading: const Icon(Icons.document_scanner, color: kAmbar),
             title: const Text('Tirar foto (ler no celular)'),
             subtitle: const Text('Sem internet, sem IA na nuvem',
                 style: TextStyle(color: Colors.white54, fontSize: 12)),
@@ -7608,7 +7608,7 @@ class _HomeScreenState extends State<HomeScreen> {
             },
           ),
           ListTile(
-            leading: const Icon(Icons.photo_library, color: kVolt),
+            leading: const Icon(Icons.photo_library, color: kAmbar),
             title: const Text('Carregar foto (ler no celular)'),
             subtitle: const Text('Sem internet, sem IA na nuvem',
                 style: TextStyle(color: Colors.white54, fontSize: 12)),
@@ -7618,7 +7618,7 @@ class _HomeScreenState extends State<HomeScreen> {
             },
           ),
           ListTile(
-            leading: const Icon(Icons.auto_awesome, color: kVolt),
+            leading: const Icon(Icons.auto_awesome, color: kAmbar),
             title: const Text('Gerar treino com IA'),
             onTap: () {
               Navigator.pop(context);
@@ -7627,7 +7627,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           ListTile(
             leading:
-                const Icon(Icons.fitness_center, color: kVolt),
+                const Icon(Icons.fitness_center, color: kAmbar),
             title: const Text('Treinos prontos (sem IA)'),
             onTap: () {
               Navigator.pop(context);
@@ -7667,7 +7667,7 @@ class _HomeScreenState extends State<HomeScreen> {
       color: kFundoCard,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
-        side: const BorderSide(color: kVolt),
+        side: const BorderSide(color: kAmbar),
       ),
       margin: const EdgeInsets.only(bottom: 12),
       child: Padding(
@@ -7677,7 +7677,7 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             const Text('Treino em andamento',
                 style: TextStyle(
-                    color: kVolt, fontWeight: FontWeight.bold)),
+                    color: kAmbar, fontWeight: FontWeight.bold)),
             const SizedBox(height: 4),
             Text(dia.dia,
                 style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
@@ -7764,7 +7764,7 @@ class _HomeScreenState extends State<HomeScreen> {
       color: kFundoCard,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
-        side: const BorderSide(color: kVolt, width: 1.5),
+        side: const BorderSide(color: kAmbar, width: 1.5),
       ),
       margin: EdgeInsets.zero,
       child: Padding(
@@ -7774,7 +7774,7 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             const Text('HOJE',
                 style: TextStyle(
-                    color: kVolt, fontWeight: FontWeight.bold, fontSize: 12)),
+                    color: kAmbar, fontWeight: FontWeight.bold, fontSize: 12)),
             const SizedBox(height: 4),
             Text(dia.dia,
                 style:
@@ -7824,7 +7824,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 style: TextStyle(
                     fontSize: 28,
                     fontWeight: FontWeight.w900,
-                    color: destaque ? kVolt : Colors.white)),
+                    color: destaque ? kAmbar : Colors.white)),
             const SizedBox(height: 2),
             Text(rotulo,
                 textAlign: TextAlign.center,
@@ -7863,7 +7863,7 @@ class _HomeScreenState extends State<HomeScreen> {
       color: kFundoCard,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(20),
-        side: const BorderSide(color: kVolt, width: 1.5),
+        side: const BorderSide(color: kAmbar, width: 1.5),
       ),
       margin: const EdgeInsets.only(bottom: 16),
       child: InkWell(
@@ -7879,11 +7879,11 @@ class _HomeScreenState extends State<HomeScreen> {
             children: [
               const Row(
                 children: [
-                  Icon(Icons.star, color: kVolt),
+                  Icon(Icons.star, color: kAmbar),
                   SizedBox(width: 6),
                   Text('Recomendado pra você',
                       style: TextStyle(
-                          color: kVolt, fontWeight: FontWeight.bold)),
+                          color: kAmbar, fontWeight: FontWeight.bold)),
                 ],
               ),
               const SizedBox(height: 8),
@@ -8016,7 +8016,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   if (prox != null)
                     IconButton(
                       icon: const Icon(Icons.play_circle_fill,
-                          color: kVolt, size: 30),
+                          color: kAmbar, size: 30),
                       tooltip: 'Iniciar ${prox.dia}',
                       onPressed: () => _iniciar(prox),
                     ),
@@ -8042,7 +8042,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   style: const TextStyle(
                       color: Colors.black, fontWeight: FontWeight.bold),
                 ),
-                backgroundColor: kVolt,
+                backgroundColor: kAmbar,
                 visualDensity: VisualDensity.compact,
               ),
               const SizedBox(height: 8),
@@ -8068,7 +8068,7 @@ class _HomeScreenState extends State<HomeScreen> {
           appBar: AppBar(
             title: const Text(
               'Treino AI',
-              style: TextStyle(fontWeight: FontWeight.bold, color: kVolt),
+              style: TextStyle(fontWeight: FontWeight.bold, color: kAmbar),
             ),
             actions: [
               IconButton(
@@ -8119,7 +8119,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ],
                 ),
           floatingActionButton: FloatingActionButton.extended(
-            backgroundColor: kVolt,
+            backgroundColor: kAmbar,
             icon: const Icon(Icons.add, color: Colors.black),
             label: const Text(
               'Novo treino',
@@ -8228,7 +8228,7 @@ class _GerarScreenState extends State<GerarScreen> {
                   style: const TextStyle(
                       fontSize: 40,
                       fontWeight: FontWeight.w900,
-                      color: kVolt,
+                      color: kAmbar,
                       height: 1)),
               const SizedBox(width: 8),
               const Text('dias / semana',
@@ -8421,7 +8421,7 @@ class _GerarScreenState extends State<GerarScreen> {
                       ),
                       IconButton(
                         icon: const Icon(Icons.swap_horiz,
-                            color: kVolt, size: 20),
+                            color: kAmbar, size: 20),
                         tooltip: 'Trocar exercício',
                         visualDensity: VisualDensity.compact,
                         onPressed: () => _trocarNaPrevia(t, e),
@@ -8461,7 +8461,7 @@ class _GerarScreenState extends State<GerarScreen> {
       appBar: AppBar(
         title: const Text(
           'Gerar treino com IA',
-          style: TextStyle(fontWeight: FontWeight.bold, color: kVolt),
+          style: TextStyle(fontWeight: FontWeight.bold, color: kAmbar),
         ),
         bottom: _carregando
             ? const PreferredSize(
@@ -8493,7 +8493,7 @@ class _GerarScreenState extends State<GerarScreen> {
               const SizedBox(height: 8),
               Text(
                 'Equipamentos: ${appState.equipamentos.join(', ')}',
-                style: const TextStyle(color: kVolt, fontSize: 12),
+                style: const TextStyle(color: kAmbar, fontSize: 12),
               ),
             ],
             const SizedBox(height: 16),
@@ -8658,7 +8658,7 @@ class _CatalogoScreenState extends State<CatalogoScreen> {
       children: [
         const Text('Recomendado pra você',
             style: TextStyle(
-                fontSize: 18, fontWeight: FontWeight.bold, color: kVolt)),
+                fontSize: 18, fontWeight: FontWeight.bold, color: kAmbar)),
         const SizedBox(height: 8),
         if (!perfilPreenchido)
           Card(
@@ -8715,7 +8715,7 @@ class _CatalogoScreenState extends State<CatalogoScreen> {
             ),
             Text('${appState.diasDesejados}',
                 style: const TextStyle(
-                    fontSize: 20, fontWeight: FontWeight.w900, color: kVolt)),
+                    fontSize: 20, fontWeight: FontWeight.w900, color: kAmbar)),
             IconButton(
               onPressed: appState.diasDesejados < 7 ? () => _mudarDias(1) : null,
               icon: const Icon(Icons.add),
@@ -8747,7 +8747,7 @@ class _CatalogoScreenState extends State<CatalogoScreen> {
       color: kFundoCard,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
-        side: const BorderSide(color: kVolt, width: 1.5),
+        side: const BorderSide(color: kAmbar, width: 1.5),
       ),
       margin: EdgeInsets.zero,
       child: InkWell(
@@ -8764,11 +8764,11 @@ class _CatalogoScreenState extends State<CatalogoScreen> {
             children: [
               const Row(
                 children: [
-                  Icon(Icons.star, color: kVolt),
+                  Icon(Icons.star, color: kAmbar),
                   SizedBox(width: 6),
                   Text('Melhor compatibilidade',
                       style: TextStyle(
-                          color: kVolt, fontWeight: FontWeight.bold)),
+                          color: kAmbar, fontWeight: FontWeight.bold)),
                 ],
               ),
               const SizedBox(height: 8),
@@ -8839,7 +8839,7 @@ class _CatalogoScreenState extends State<CatalogoScreen> {
                       style: const TextStyle(
                           color: Colors.black, fontWeight: FontWeight.bold),
                     ),
-                    backgroundColor: kVolt,
+                    backgroundColor: kAmbar,
                     visualDensity: VisualDensity.compact,
                   ),
                   Chip(
@@ -8877,7 +8877,7 @@ class _CatalogoScreenState extends State<CatalogoScreen> {
         title: const Text(
           'Treinos prontos',
           style:
-              TextStyle(fontWeight: FontWeight.bold, color: kVolt),
+              TextStyle(fontWeight: FontWeight.bold, color: kAmbar),
         ),
       ),
       body: ListView(
@@ -8989,7 +8989,7 @@ class _CatalogoDetalheScreenState extends State<CatalogoDetalheScreen> {
         title: Text(
           p.nome,
           style: const TextStyle(
-              fontWeight: FontWeight.bold, color: kVolt),
+              fontWeight: FontWeight.bold, color: kAmbar),
         ),
       ),
       body: ListView(
@@ -9007,7 +9007,7 @@ class _CatalogoDetalheScreenState extends State<CatalogoDetalheScreen> {
                   style: const TextStyle(
                       color: Colors.black, fontWeight: FontWeight.bold),
                 ),
-                backgroundColor: kVolt,
+                backgroundColor: kAmbar,
                 visualDensity: VisualDensity.compact,
               ),
               Chip(label: Text(p.objetivo), visualDensity: VisualDensity.compact),
@@ -9112,7 +9112,7 @@ class _GraficoLinhaPainter extends CustomPainter {
     }
 
     final linha = Paint()
-      ..color = kVolt
+      ..color = kAmbar
       ..strokeWidth = 2.5
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round;
@@ -9126,7 +9126,7 @@ class _GraficoLinhaPainter extends CustomPainter {
       }
     }
     canvas.drawPath(caminho, linha);
-    final ponto = Paint()..color = kVolt..style = PaintingStyle.fill;
+    final ponto = Paint()..color = kAmbar..style = PaintingStyle.fill;
     for (final p in pontos) {
       canvas.drawCircle(Offset(px(p.data), py(p.valor)), 4, ponto);
     }
@@ -9173,7 +9173,7 @@ class _EvolucaoScreenState extends State<EvolucaoScreen> {
             style: const TextStyle(
                 fontSize: 18,
                 fontWeight: FontWeight.bold,
-                color: kVolt)),
+                color: kAmbar)),
       );
 
   Widget _cartao(Widget filho) => Card(
@@ -9319,13 +9319,13 @@ class _EvolucaoScreenState extends State<EvolucaoScreen> {
       builder: (context) => Wrap(
         children: [
           ListTile(
-            leading: const Icon(Icons.camera_alt, color: kVolt),
+            leading: const Icon(Icons.camera_alt, color: kAmbar),
             title: const Text('Tirar foto'),
             onTap: () => Navigator.pop(context, 'camera'),
           ),
           ListTile(
             leading:
-                const Icon(Icons.photo_library, color: kVolt),
+                const Icon(Icons.photo_library, color: kAmbar),
             title: const Text('Escolher da galeria'),
             onTap: () => Navigator.pop(context, 'galeria'),
           ),
@@ -9571,7 +9571,7 @@ class _EvolucaoScreenState extends State<EvolucaoScreen> {
                           trailing: Text('${fmtCarga(r.carga)} kg',
                               style: const TextStyle(
                                   fontWeight: FontWeight.bold,
-                                  color: kVolt)),
+                                  color: kAmbar)),
                         ))
                     .toList(),
               ),
@@ -9775,7 +9775,7 @@ class _EvolucaoScreenState extends State<EvolucaoScreen> {
             style: const TextStyle(
                 fontSize: 20,
                 fontWeight: FontWeight.bold,
-                color: kVolt)),
+                color: kAmbar)),
         const SizedBox(height: 4),
         Text(rotulo,
             textAlign: TextAlign.center,
@@ -9865,14 +9865,14 @@ class WorkoutApp extends StatelessWidget {
       theme: ThemeData(
         brightness: Brightness.dark,
         scaffoldBackgroundColor: kFundoApp,
-        canvasColor: const Color(0xFF171B1E),
-        primaryColor: kVolt,
+        canvasColor: const Color(0xFF211D1C),
+        primaryColor: kAmbar,
         colorScheme: const ColorScheme.dark(
-          primary: kVolt,
+          primary: kAmbar,
           onPrimary: Colors.black,
-          secondary: kVolt,
+          secondary: kAmbar,
           onSecondary: Colors.black,
-          surface: Color(0xFF171B1E),
+          surface: Color(0xFF211D1C),
           onSurface: Colors.white,
         ),
         fontFamily: 'Roboto',
@@ -9884,23 +9884,23 @@ class WorkoutApp extends StatelessWidget {
         ),
         navigationBarTheme: NavigationBarThemeData(
           backgroundColor: kFundoApp,
-          indicatorColor: kVolt.withValues(alpha: 0.18),
+          indicatorColor: kAmbar.withValues(alpha: 0.18),
           iconTheme: WidgetStateProperty.resolveWith(
               (states) => IconThemeData(
                   color: states.contains(WidgetState.selected)
-                      ? kVolt
+                      ? kAmbar
                       : Colors.white54)),
           labelTextStyle: WidgetStateProperty.resolveWith((states) =>
               TextStyle(
                   color: states.contains(WidgetState.selected)
-                      ? kVolt
+                      ? kAmbar
                       : Colors.white54,
                   fontWeight: states.contains(WidgetState.selected)
                       ? FontWeight.bold
                       : FontWeight.normal)),
         ),
         cardTheme: const CardThemeData(
-          color: Color(0xFF171B1E),
+          color: Color(0xFF211D1C),
           elevation: 0,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.all(Radius.circular(20)),
@@ -9915,17 +9915,17 @@ class WorkoutApp extends StatelessWidget {
           },
         ),
         dialogTheme: const DialogThemeData(
-          backgroundColor: Color(0xFF171B1E),
+          backgroundColor: Color(0xFF211D1C),
           shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.all(Radius.circular(20))),
         ),
         snackBarTheme: const SnackBarThemeData(
-          backgroundColor: Color(0xFF23282B),
+          backgroundColor: Color(0xFF2A221E),
           contentTextStyle: TextStyle(color: Colors.white),
         ),
         filledButtonTheme: FilledButtonThemeData(
           style: FilledButton.styleFrom(
-            backgroundColor: kVolt,
+            backgroundColor: kAmbar,
             foregroundColor: Colors.black,
             minimumSize: const Size.fromHeight(56),
             textStyle:
@@ -9944,13 +9944,13 @@ class WorkoutApp extends StatelessWidget {
           ),
         ),
         textButtonTheme: TextButtonThemeData(
-          style: TextButton.styleFrom(foregroundColor: kVolt),
+          style: TextButton.styleFrom(foregroundColor: kAmbar),
         ),
         segmentedButtonTheme: SegmentedButtonThemeData(
           style: ButtonStyle(
             backgroundColor: WidgetStateProperty.resolveWith((states) =>
                 states.contains(WidgetState.selected)
-                    ? kVolt
+                    ? kAmbar
                     : Colors.transparent),
             foregroundColor: WidgetStateProperty.resolveWith((states) =>
                 states.contains(WidgetState.selected)
@@ -9963,8 +9963,8 @@ class WorkoutApp extends StatelessWidget {
           ),
         ),
         chipTheme: ChipThemeData(
-          backgroundColor: const Color(0xFF23282B),
-          selectedColor: kVolt,
+          backgroundColor: const Color(0xFF2A221E),
+          selectedColor: kAmbar,
           labelStyle: const TextStyle(color: Colors.white),
           secondaryLabelStyle: const TextStyle(
               color: Colors.black, fontWeight: FontWeight.bold),
@@ -9976,14 +9976,14 @@ class WorkoutApp extends StatelessWidget {
         checkboxTheme: CheckboxThemeData(
           fillColor: WidgetStateProperty.resolveWith((states) =>
               states.contains(WidgetState.selected)
-                  ? kVolt
+                  ? kAmbar
                   : Colors.transparent),
           checkColor: WidgetStateProperty.all(Colors.black),
           side: const BorderSide(color: Colors.white38),
         ),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
-          fillColor: const Color(0xFF171B1E),
+          fillColor: const Color(0xFF211D1C),
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
             borderSide: const BorderSide(color: kBordaSutil),
@@ -9994,11 +9994,11 @@ class WorkoutApp extends StatelessWidget {
           ),
           focusedBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: kVolt, width: 1.5),
+            borderSide: const BorderSide(color: kAmbar, width: 1.5),
           ),
         ),
         progressIndicatorTheme:
-            const ProgressIndicatorThemeData(color: kVolt),
+            const ProgressIndicatorThemeData(color: kAmbar),
         switchTheme: SwitchThemeData(
           thumbColor: WidgetStateProperty.resolveWith((states) =>
               states.contains(WidgetState.selected)
@@ -10006,12 +10006,12 @@ class WorkoutApp extends StatelessWidget {
                   : Colors.white54),
           trackColor: WidgetStateProperty.resolveWith((states) =>
               states.contains(WidgetState.selected)
-                  ? kVolt
-                  : const Color(0xFF3A3F42)),
+                  ? kAmbar
+                  : const Color(0xFF3D322A)),
         ),
         dividerTheme: const DividerThemeData(color: kBordaSutil),
         bottomSheetTheme: const BottomSheetThemeData(
-          backgroundColor: Color(0xFF171B1E),
+          backgroundColor: Color(0xFF211D1C),
         ),
       ),
       home: const MainShell(),
